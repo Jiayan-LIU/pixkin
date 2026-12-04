@@ -1,0 +1,16 @@
+{
+  "name": "pixkin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "An open-source pixel-art desktop pet built with Tauri",
+  "license": "MIT",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icon": "node scripts/make-icon.mjs && tauri icon app-icon.png"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}
