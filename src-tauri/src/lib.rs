@@ -1,49 +1,9 @@
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, WindowEvent,
 };
-
-/// Pets shown in the tray menu: (id, name). Vector (desktop style) first, then
-/// the HD pixel samples, then the analogg mono candidates.
-const PETS: &[(&str, &str)] = &[
-    ("v-bat", "蝙蝠"),
-    ("v-penguin", "企鹅"),
-    ("v-pirate", "海盗"),
-    ("v-fish", "鱼"),
-    ("hd-bat", "蝙蝠 · 高清像素"),
-    ("hd-penguin", "企鹅 · 高清像素"),
-    ("hd-pirate", "海盗 · 高清像素"),
-    ("hd-fish", "鱼 · 高清像素"),
-    ("robot", "机器人"),
-    ("astro", "宇航员"),
-    ("ghost", "幽灵"),
-    ("frog", "青蛙"),
-    ("octo", "章鱼"),
-    ("pirate", "海盗"),
-    ("cat", "猫"),
-    ("dog", "狗"),
-    ("fish", "简笔画鱼"),
-    ("duck", "鸭子"),
-    ("penguin", "企鹅"),
-    ("dino", "恐龙"),
-    ("bird", "鸟"),
-    ("rabbit", "兔子"),
-    ("turtle", "乌龟"),
-    ("snail", "蜗牛"),
-    ("bat", "蝙蝠"),
-    ("crab", "螃蟹"),
-    ("mush", "蘑菇"),
-    ("cactus", "仙人掌"),
-    ("whale", "小鲸鱼"),
-];
-const SHORTLIST: usize = 4;
-
-const SIZES: &[(&str, &str)] = &[
-    ("small", "小（和 analogg 真机一样大）"),
-    ("medium", "中"),
-    ("large", "大"),
-];
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 fn toggle_pet(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -55,59 +15,100 @@ fn toggle_pet(app: &AppHandle) {
     }
 }
 
+fn open_settings(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let launcher = app.autolaunch();
+    let result = if enabled { launcher.enable() } else { launcher.disable() };
+    result.map_err(|e| e.to_string())?;
+    Ok(launcher.is_enabled().unwrap_or(enabled))
+}
+
+#[tauri::command]
+fn pet_visible(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(true)
+}
+
+#[tauri::command]
+fn set_pet_visible(app: AppHandle, visible: bool) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = if visible { window.show() } else { window.hide() };
+    }
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .invoke_handler(tauri::generate_handler![
+            get_autostart,
+            set_autostart,
+            pet_visible,
+            set_pet_visible,
+            quit
+        ])
         .setup(|app| {
-            let pet_menu = Submenu::with_id(app, "pets", "换形象  Pet", true)?;
-            for (i, (id, name)) in PETS.iter().enumerate() {
-                if i == SHORTLIST || i == SHORTLIST * 2 {
-                    pet_menu.append(&PredefinedMenuItem::separator(app)?)?;
-                }
-                pet_menu.append(&MenuItem::with_id(app, format!("pet:{id}"), *name, true, None::<&str>)?)?;
-            }
-
-            let size_menu = Submenu::with_id(app, "sizes", "大小  Size", true)?;
-            for (id, name) in SIZES {
-                size_menu.append(&MenuItem::with_id(app, format!("size:{id}"), *name, true, None::<&str>)?)?;
-            }
-
+            let settings = MenuItem::with_id(app, "settings", "设置…  Settings", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏  Show / Hide", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出  Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[
-                    &pet_menu,
-                    &size_menu,
-                    &PredefinedMenuItem::separator(app)?,
-                    &toggle,
-                    &PredefinedMenuItem::separator(app)?,
-                    &quit,
-                ],
+                &[&settings, &toggle, &PredefinedMenuItem::separator(app)?, &quit],
             )?;
 
             TrayIconBuilder::with_id("pixkin-tray")
                 .icon(app.default_window_icon().cloned().expect("missing app icon"))
                 .tooltip("Pixkin")
                 .menu(&menu)
-                .show_menu_on_left_click(true)
-                .on_menu_event(|app, event| {
-                    let id = event.id.as_ref();
-                    if let Some(pet) = id.strip_prefix("pet:") {
-                        let _ = app.emit("pixkin://pet", pet);
-                    } else if let Some(size) = id.strip_prefix("size:") {
-                        let _ = app.emit("pixkin://size", size);
-                    } else {
-                        match id {
-                            "toggle" => toggle_pet(app),
-                            "quit" => app.exit(0),
-                            _ => {}
-                        }
+                // left click opens settings, right click shows the menu
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        open_settings(tray.app_handle());
                     }
+                })
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "settings" => open_settings(app),
+                    "toggle" => toggle_pet(app),
+                    "quit" => app.exit(0),
+                    _ => {}
                 })
                 .build(app)?;
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // closing the settings window only hides it, so the pet keeps running
+            if window.label() == "settings" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running Pixkin");

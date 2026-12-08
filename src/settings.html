@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pixkin 设置</title>
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icon.png" alt="" class="logo" />
+      <div>
+        <h1>Pixkin 设置</h1>
+        <p class="sub">改动立刻生效，会自动保存</p>
+      </div>
+    </header>
+
+    <main>
+      <section>
+        <h2>形象</h2>
+        <div id="pets"></div>
+      </section>
+
+      <section>
+        <h2>大小</h2>
+        <div class="seg" data-pref="size">
+          <button data-value="small">小</button>
+          <button data-value="medium">中</button>
+          <button data-value="large">大</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>活动</h2>
+        <div class="row">
+          <span>走路速度</span>
+          <div class="seg" data-pref="speed">
+            <button data-value="slow">慢</button>
+            <button data-value="normal">正常</button>
+            <button data-value="fast">快</button>
+          </div>
+        </div>
+        <label class="row"><span>自己走来走去</span><input type="checkbox" class="switch" data-pref="wander" /></label>
+        <label class="row"><span>待久了会睡觉</span><input type="checkbox" class="switch" data-pref="sleepy" /></label>
+      </section>
+
+      <section>
+        <h2>显示</h2>
+        <label class="row"><span>显示桌宠</span><input type="checkbox" class="switch" id="visible" /></label>
+        <label class="row"><span>总在其他窗口上面</span><input type="checkbox" class="switch" data-pref="onTop" /></label>
+        <label class="row"><span>开机自动启动</span><input type="checkbox" class="switch" id="autostart" /></label>
+      </section>
+    </main>
+
+    <footer>
+      <span id="version">Pixkin</span>
+      <button id="quit" class="ghost">退出 Pixkin</button>
+    </footer>
+
+    <script type="module" src="settings.js"></script>
+  </body>
+</html>
