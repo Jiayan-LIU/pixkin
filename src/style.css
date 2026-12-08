@@ -40,13 +40,13 @@ body {
   left: 50%;
   top: 30px;
   font: bold 16px/1 "Courier New", monospace;
-  color: #ff5c8a;
-  text-shadow: 1px 1px 0 #2b1d3a;
+  color: #E87D4D;
+  text-shadow: 1px 1px 0 #050505;
   animation: float-up 1.2s ease-out forwards;
 }
 
 .float.zzz {
-  color: #9db7ff;
+  color: #A19D94;
   animation-duration: 2s;
 }
 

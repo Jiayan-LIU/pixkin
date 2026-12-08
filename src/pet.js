@@ -2,9 +2,19 @@
 // A tiny state machine: idle → walk → idle → sleep …, plus drag, fall and click reactions.
 // The whole window is the pet: we move the OS window around the screen.
 
-import { FRAMES, PALETTE, SPRITE_SIZE } from "./sprites.js";
+import { PETS } from "./pets.js";
 
-const SCALE = 6; // 16px sprite → 96px on screen
+// ---------- look ----------
+// Colours come from the analogg style spec (6 colours on near-black).
+const COLORS = {
+  body: "#F4F1EA", // 米白 cream
+  sleep: "#A19D94", // 浅灰 light grey
+  outline: "#050505", // background black, used as a thin outline so the pet reads on any wallpaper
+  heart: "#E87D4D", // 橙 orange
+};
+const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg screen)
+const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
+const DEFAULT_PET = "robot";
 const WALK_SPEED = 1.5; // physical px per tick (scaled by DPI below)
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -13,33 +23,78 @@ const DRAG_THRESHOLD = 4; // px the mouse must move before a press becomes a dra
 const canvas = document.getElementById("pet");
 const ctx = canvas.getContext("2d");
 const fx = document.getElementById("fx");
-canvas.width = SPRITE_SIZE * SCALE;
-canvas.height = SPRITE_SIZE * SCALE;
-ctx.imageSmoothingEnabled = false;
 
-// ---------- Tauri bridge (works without a bundler via withGlobalTauri) ----------
-const tauri = window.__TAURI__;
-const appWindow = tauri ? tauri.window.getCurrentWindow() : null;
-const { PhysicalPosition } = tauri ? tauri.dpi : {};
+const look = {
+  pet: PETS.find((p) => p.id === localStorage.getItem("pixkin.pet")) ?? PETS.find((p) => p.id === DEFAULT_PET),
+  size: SIZES[localStorage.getItem("pixkin.size")] ? localStorage.getItem("pixkin.size") : "medium",
+  cells: null, // { n, open: Uint8Array, closed: Uint8Array }
+};
+
+function buildCells(pet) {
+  const n = pet.rows.length;
+  const open = new Uint8Array(n * n);
+  pet.rows.forEach((row, y) => {
+    for (let x = 0; x < n; x++) if (row[x] === "#") open[y * n + x] = 1;
+  });
+  const closed = open.slice();
+  (pet.blink ?? []).forEach(([x, y]) => (closed[y * n + x] = 1));
+  (pet.off ?? []).forEach(([x, y]) => (closed[y * n + x] = 0));
+  return { n, open, closed };
+}
+
+function applyLook() {
+  look.cells = buildCells(look.pet);
+  const scale = SIZES[look.size];
+  const pad = Math.ceil(scale) * 2; // room for the outline and a 1-cell hop
+  canvas.width = BASE * scale + pad * 2;
+  canvas.height = BASE * scale + pad * 2;
+  ctx.imageSmoothingEnabled = false;
+  // keep the feet on the ground: hide the bottom padding below the window edge
+  canvas.style.bottom = `${-(pad - Math.max(1, Math.round(scale)))}px`;
+}
+
+function setPet(id) {
+  const pet = PETS.find((p) => p.id === id);
+  if (!pet) return;
+  look.pet = pet;
+  localStorage.setItem("pixkin.pet", id);
+  applyLook();
+  setState("happy", 900);
+  floatText(pet.name);
+}
+
+function setSize(size) {
+  if (!SIZES[size]) return;
+  look.size = size;
+  localStorage.setItem("pixkin.size", size);
+  applyLook();
+}
 
 // ---------- drawing ----------
-function draw(frame, { flip = false, offsetY = 0 } = {}) {
+// offsetY is in cells (negative = up).
+function draw({ eyes = "open", flip = false, offsetY = 0, color = COLORS.body } = {}) {
+  const { n } = look.cells;
+  const grid = look.cells[eyes];
+  const scale = SIZES[look.size];
+  const cell = (BASE / n) * scale;
+  const line = Math.max(1, Math.round(scale)); // outline thickness in screen px
+  const pad = Math.ceil(scale) * 2;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.save();
-  if (flip) {
-    ctx.translate(canvas.width, 0);
-    ctx.scale(-1, 1);
-  }
-  for (let y = 0; y < frame.length; y++) {
-    const row = frame[y];
-    for (let x = 0; x < row.length; x++) {
-      const color = PALETTE[row[x]];
-      if (!color) continue;
-      ctx.fillStyle = color;
-      ctx.fillRect(x * SCALE, (y + offsetY) * SCALE, SCALE, SCALE);
-    }
-  }
-  ctx.restore();
+  const at = (x, y) => [pad + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell];
+  ctx.fillStyle = COLORS.outline;
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      if (grid[y * n + x]) {
+        const [px, py] = at(x, y);
+        ctx.fillRect(px - line, py - line, cell + line * 2, cell + line * 2);
+      }
+  ctx.fillStyle = color;
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      if (grid[y * n + x]) {
+        const [px, py] = at(x, y);
+        ctx.fillRect(px, py, cell, cell);
+      }
 }
 
 function floatText(text, cls = "") {
@@ -50,6 +105,11 @@ function floatText(text, cls = "") {
   fx.appendChild(el);
   setTimeout(() => el.remove(), 2200);
 }
+
+// ---------- Tauri bridge (works without a bundler via withGlobalTauri) ----------
+const tauri = window.__TAURI__;
+const appWindow = tauri ? tauri.window.getCurrentWindow() : null;
+const { PhysicalPosition } = tauri ? tauri.dpi : {};
 
 // ---------- world (screen) ----------
 const world = {
@@ -132,13 +192,13 @@ function step() {
   switch (pet.state) {
     case "idle": {
       const blinking = pet.tick % 90 < 4;
-      draw(blinking ? FRAMES.blink[0] : FRAMES.idle[0], { flip: pet.dir < 0 });
+      draw({ eyes: blinking ? "closed" : "open", flip: pet.dir < 0 });
       if (now > pet.until) pickNext();
       break;
     }
     case "walk": {
-      const frameIdx = Math.floor(pet.tick / 6) % FRAMES.walk.length;
-      draw(FRAMES.walk[frameIdx], { flip: pet.dir < 0, offsetY: frameIdx });
+      const bob = Math.floor(pet.tick / 6) % 2; // a little bounce each step
+      draw({ flip: pet.dir < 0, offsetY: -bob });
       world.x += pet.dir * WALK_SPEED * world.scale;
       if (world.x <= world.minX || world.x >= world.maxX) {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
@@ -149,7 +209,7 @@ function step() {
       break;
     }
     case "sleep": {
-      draw(FRAMES.sleep[0], { offsetY: pet.tick % 60 < 30 ? 0 : 0.5 });
+      draw({ eyes: "closed", color: COLORS.sleep });
       if (pet.tick % 45 === 0) floatText("z", "zzz");
       if (now > pet.until) setState("idle", rand(1500, 3000));
       break;
@@ -157,17 +217,17 @@ function step() {
     case "happy": {
       // a little hop: up then down
       const t = 1 - (pet.until - now) / 900;
-      const hop = -Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 3;
-      draw(FRAMES.happy[0], { flip: pet.dir < 0, offsetY: hop });
+      const hop = -Math.round(Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 3);
+      draw({ flip: pet.dir < 0, offsetY: hop });
       if (now > pet.until) setState("idle", rand(1000, 2500));
       break;
     }
     case "drag": {
-      draw(FRAMES.drag[0], { flip: pet.dir < 0, offsetY: (pet.tick % 10 < 5 ? -0.5 : 0) });
+      draw({ flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
     }
     case "fall": {
-      draw(FRAMES.drag[0], { flip: pet.dir < 0 });
+      draw({ flip: pet.dir < 0 });
       pet.vy += GRAVITY * world.scale;
       world.y += pet.vy;
       if (world.y >= world.groundY) {
@@ -235,6 +295,12 @@ setInterval(() => {
 
 // ---------- start ----------
 async function start() {
+  applyLook();
+  if (tauri) {
+    // the tray menu tells us which pet / size to show
+    tauri.event.listen("pixkin://pet", (e) => setPet(e.payload));
+    tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
+  }
   await measureWorld();
   if (appWindow) {
     // start somewhere along the bottom of the screen
