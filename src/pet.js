@@ -5,13 +5,15 @@
 import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
 import { VECTOR_PETS } from "./vector-pets.js";
+import { PAINTED_PETS } from "./painted-pets.js";
 
 // HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
-// Order: vector (desktop style) → HD pixel samples → analogg mono candidates.
+// Order: painted (current desktop style) → vector → HD pixel samples → analogg mono candidates.
 // Which way each drawing looks, so the pet always faces where it is going.
 // Front-facing pets are just mirrored; side-view pets must look ahead.
 const FACES_LEFT = new Set(["fish"]); // drawn looking left; every other side-view pet looks right
 const PETS = [
+  ...PAINTED_PETS.map((p) => ({ ...p, id: `art-${p.id}`, vector: true, painted: true })),
   ...VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, vector: true })),
   ...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true, facesLeft: FACES_LEFT.has(p.id) })),
   ...MONO_PETS.map((p) => ({ ...p, facesLeft: FACES_LEFT.has(p.id) })),
@@ -27,7 +29,7 @@ const COLORS = {
 };
 const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg screen)
 const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
-const DEFAULT_PET = "v-bat";
+const DEFAULT_PET = "art-penguin";
 const VECTOR_SIZES = { small: 80, medium: 110, large: 140 }; // CSS px
 const WALK_SPEEDS = { slow: 0.8, normal: 1.5, fast: 2.6 }; // physical px per tick (scaled by DPI below)
 
@@ -71,6 +73,12 @@ const VECTOR_POSES = {
 };
 function buildVector(pet) {
   const imgs = {};
+  if (pet.painted) {
+    const img = new Image();
+    img.src = pet.src;
+    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = img;
+    return { vector: true, n: 0, imgs };
+  }
   for (const [pose, opts] of Object.entries(VECTOR_POSES)) {
     const img = new Image();
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(pet.draw(opts));
@@ -227,7 +235,9 @@ function drawVector(pose, flip, offsetY) {
   ctx.setTransform(dpr, 0, 0, dpr, canvas.width / 2, canvas.height - 2 * dpr + dy * dpr);
   ctx.rotate(rot);
   ctx.scale((flip ? -1 : 1) * sx, sy);
+  if (look.pet.painted && pet.state === "sleep") ctx.filter = "brightness(0.8) saturate(0.85)";
   ctx.drawImage(img, -size / 2, -size, size, size);
+  ctx.filter = "none";
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
