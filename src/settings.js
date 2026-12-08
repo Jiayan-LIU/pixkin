@@ -5,6 +5,7 @@
 import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
 import { VECTOR_PETS } from "./vector-pets.js";
+import { PAINTED_PETS } from "./painted-pets.js";
 
 const tauri = window.__TAURI__;
 const emit = (event, payload) => tauri?.event.emit(event, payload);
@@ -12,12 +13,13 @@ const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : Promise.re
 
 // Same ids and order as pet.js.
 const GROUPS = [
+  { title: "手绘", pets: PAINTED_PETS.map((p) => ({ ...p, id: `art-${p.id}`, kind: "painted" })) },
   { title: "桌面风格", pets: VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, kind: "vector" })) },
   { title: "高清像素", pets: HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, kind: "hd" })) },
   { title: "单色像素（analogg 原版）", pets: MONO_PETS.map((p) => ({ ...p, kind: "mono" })) },
 ];
 
-const DEFAULTS = { pet: "v-bat", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true };
+const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true };
 const BOOL_PREFS = new Set(["wander", "sleepy", "onTop"]);
 
 function get(key) {
@@ -39,6 +41,16 @@ const THUMB = 112; // canvas px (shown at 56 css px)
 function drawThumb(canvas, pet) {
   const ctx = canvas.getContext("2d");
   canvas.width = canvas.height = THUMB;
+  if (pet.kind === "painted") {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(THUMB / img.naturalWidth, THUMB / img.naturalHeight);
+      const w = img.naturalWidth * k, h = img.naturalHeight * k;
+      ctx.drawImage(img, (THUMB - w) / 2, (THUMB - h) / 2, w, h);
+    };
+    img.src = pet.src;
+    return;
+  }
   if (pet.kind === "vector") {
     const img = new Image();
     img.onload = () => ctx.drawImage(img, 0, 0, THUMB, THUMB);
@@ -88,6 +100,7 @@ function buildPets() {
       btn.dataset.id = pet.id;
       btn.title = pet.name;
       const canvas = document.createElement("canvas");
+      if (pet.kind === "painted" || pet.kind === "vector") canvas.style.imageRendering = "auto";
       drawThumb(canvas, pet);
       const name = document.createElement("span");
       name.textContent = pet.name;
