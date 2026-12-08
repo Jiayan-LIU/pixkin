@@ -26,7 +26,23 @@ const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg 
 const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
 const DEFAULT_PET = "v-bat";
 const VECTOR_SIZES = { small: 80, medium: 110, large: 140 }; // CSS px
-const WALK_SPEED = 1.5; // physical px per tick (scaled by DPI below)
+const WALK_SPEEDS = { slow: 0.8, normal: 1.5, fast: 2.6 }; // physical px per tick (scaled by DPI below)
+
+// Behaviour settings, changed from the settings window (settings.js) and kept in localStorage.
+const prefs = {
+  speed: WALK_SPEEDS[localStorage.getItem("pixkin.speed")] ? localStorage.getItem("pixkin.speed") : "normal",
+  wander: localStorage.getItem("pixkin.wander") !== "0", // walks around on its own
+  sleepy: localStorage.getItem("pixkin.sleepy") !== "0", // dozes off after a while
+  onTop: localStorage.getItem("pixkin.onTop") !== "0", // stays above other windows
+};
+function setPref(key, value) {
+  if (!(key in prefs)) return;
+  if (key === "speed" && !WALK_SPEEDS[value]) return;
+  prefs[key] = value;
+  if (key === "onTop" && appWindow) appWindow.setAlwaysOnTop(!!value);
+  if (key === "wander" && !value && pet.state === "walk") setState("idle", rand(1500, 4000));
+  if (key === "sleepy" && !value && pet.state === "sleep") setState("idle", rand(1500, 3000));
+}
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
 const DRAG_THRESHOLD = 4; // px the mouse must move before a press becomes a drag
@@ -289,9 +305,9 @@ function setState(state, durationMs = 0) {
 
 function pickNext() {
   const roll = Math.random();
-  if (performance.now() - pet.idleSince > 20000 && roll < 0.5) {
+  if (prefs.sleepy && performance.now() - pet.idleSince > 20000 && roll < 0.5) {
     setState("sleep", rand(6000, 12000));
-  } else if (roll < 0.55) {
+  } else if (prefs.wander && roll < 0.55) {
     pet.dir = Math.random() < 0.5 ? -1 : 1;
     setState("walk", rand(2000, 6000));
   } else {
@@ -314,7 +330,7 @@ function step() {
       const bob = Math.floor(pet.tick / 6) % 2; // a little bounce each step
       const framed = look.cells.hd || look.cells.vector;
       draw({ pose: framed ? `walk${bob}` : "idle", flip: pet.dir < 0, offsetY: framed ? 0 : -bob });
-      world.x += pet.dir * WALK_SPEED * world.scale;
+      world.x += pet.dir * WALK_SPEEDS[prefs.speed] * world.scale;
       if (world.x <= world.minX || world.x >= world.maxX) {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
         pet.dir *= -1; // bump into the edge, turn around
@@ -415,6 +431,7 @@ async function start() {
     // the tray menu tells us which pet / size to show
     tauri.event.listen("pixkin://pet", (e) => setPet(e.payload));
     tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
+    tauri.event.listen("pixkin://pref", (e) => setPref(e.payload.key, e.payload.value));
   }
   await measureWorld();
   if (appWindow) {
@@ -422,6 +439,7 @@ async function start() {
     world.x = world.minX + (world.maxX - world.minX) * rand(0.2, 0.8);
     world.y = world.groundY;
     moveWindow();
+    if (!prefs.onTop) appWindow.setAlwaysOnTop(false);
     await appWindow.show();
     window.addEventListener("resize", () => measureWorld(false));
     // monitor layout can change (unplugging a screen, moving the taskbar…)
