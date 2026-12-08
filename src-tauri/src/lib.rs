@@ -4,9 +4,13 @@ use tauri::{
     AppHandle, Emitter, Manager,
 };
 
-/// Pet candidates shown in the tray menu: (id, name). The first six are the
-/// recommended shortlist; the rest follow after a separator.
+/// Pets shown in the tray menu: (id, name). The HD (desktop-style) samples come
+/// first, then the analogg mono candidates.
 const PETS: &[(&str, &str)] = &[
+    ("hd-bat", "蝙蝠 · 高清像素"),
+    ("hd-penguin", "企鹅 · 高清像素"),
+    ("hd-pirate", "海盗 · 高清像素"),
+    ("hd-fish", "鱼 · 高清像素"),
     ("robot", "机器人"),
     ("astro", "宇航员"),
     ("ghost", "幽灵"),
@@ -29,7 +33,7 @@ const PETS: &[(&str, &str)] = &[
     ("cactus", "仙人掌"),
     ("whale", "小鲸鱼"),
 ];
-const SHORTLIST: usize = 6;
+const SHORTLIST: usize = 4;
 
 const SIZES: &[(&str, &str)] = &[
     ("small", "小（和 analogg 真机一样大）"),

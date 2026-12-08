@@ -2,7 +2,11 @@
 // A tiny state machine: idle → walk → idle → sleep …, plus drag, fall and click reactions.
 // The whole window is the pet: we move the OS window around the screen.
 
-import { PETS } from "./pets.js";
+import { PETS as MONO_PETS } from "./pets.js";
+import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
+
+// HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
+const PETS = [...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true })), ...MONO_PETS];
 
 // ---------- look ----------
 // Colours come from the analogg style spec (6 colours on near-black).
@@ -14,7 +18,7 @@ const COLORS = {
 };
 const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg screen)
 const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
-const DEFAULT_PET = "robot";
+const DEFAULT_PET = "hd-bat";
 const WALK_SPEED = 1.5; // physical px per tick (scaled by DPI below)
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -31,6 +35,10 @@ const look = {
 };
 
 function buildCells(pet) {
+  if (pet.hd) {
+    const f = pet.frames;
+    return { hd: true, n: f.idle.length, idle: f.idle, blink: f.blink, sleep: f.sleep, happy: f.happy, walk0: f.walk[0], walk1: f.walk[1] };
+  }
   const n = pet.rows.length;
   const open = new Uint8Array(n * n);
   pet.rows.forEach((row, y) => {
@@ -71,9 +79,11 @@ function setSize(size) {
 }
 
 // ---------- drawing ----------
-// offsetY is in cells (negative = up).
-function draw({ eyes = "open", flip = false, offsetY = 0, color = COLORS.body } = {}) {
+// pose: idle | blink | sleep | happy | walk0 | walk1. offsetY is in cells (negative = up).
+function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } = {}) {
   const { n } = look.cells;
+  if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
+  const eyes = pose === "blink" || pose === "sleep" ? "closed" : "open";
   const grid = look.cells[eyes];
   const scale = SIZES[look.size];
   const cell = (BASE / n) * scale;
@@ -95,6 +105,25 @@ function draw({ eyes = "open", flip = false, offsetY = 0, color = COLORS.body } 
         const [px, py] = at(x, y);
         ctx.fillRect(px, py, cell, cell);
       }
+}
+
+function drawHd(rows, { flip, offsetY }) {
+  const n = rows.length;
+  const scale = SIZES[look.size];
+  const cell = (BASE / n) * scale;
+  const pad = Math.ceil(scale) * 2;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (look.pet.id === "hd-fish") flip = !flip; // the fish is drawn facing left
+  if (look.pet.floats) offsetY += Math.round(Math.sin(performance.now() / 400)) - 1; // swimmers bob in the air
+  for (let y = 0; y < n; y++) {
+    const row = rows[y];
+    for (let x = 0; x < n; x++) {
+      const c = HD_PALETTE[row[x]];
+      if (!c) continue;
+      ctx.fillStyle = c;
+      ctx.fillRect(pad + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell, cell, cell);
+    }
+  }
 }
 
 function floatText(text, cls = "") {
@@ -192,13 +221,13 @@ function step() {
   switch (pet.state) {
     case "idle": {
       const blinking = pet.tick % 90 < 4;
-      draw({ eyes: blinking ? "closed" : "open", flip: pet.dir < 0 });
+      draw({ pose: blinking ? "blink" : "idle", flip: pet.dir < 0 });
       if (now > pet.until) pickNext();
       break;
     }
     case "walk": {
       const bob = Math.floor(pet.tick / 6) % 2; // a little bounce each step
-      draw({ flip: pet.dir < 0, offsetY: -bob });
+      draw({ pose: look.cells.hd ? `walk${bob}` : "idle", flip: pet.dir < 0, offsetY: look.cells.hd ? 0 : -bob });
       world.x += pet.dir * WALK_SPEED * world.scale;
       if (world.x <= world.minX || world.x >= world.maxX) {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
@@ -209,7 +238,7 @@ function step() {
       break;
     }
     case "sleep": {
-      draw({ eyes: "closed", color: COLORS.sleep });
+      draw({ pose: "sleep", color: COLORS.sleep });
       if (pet.tick % 45 === 0) floatText("z", "zzz");
       if (now > pet.until) setState("idle", rand(1500, 3000));
       break;
@@ -218,12 +247,12 @@ function step() {
       // a little hop: up then down
       const t = 1 - (pet.until - now) / 900;
       const hop = -Math.round(Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 3);
-      draw({ flip: pet.dir < 0, offsetY: hop });
+      draw({ pose: "happy", flip: pet.dir < 0, offsetY: hop });
       if (now > pet.until) setState("idle", rand(1000, 2500));
       break;
     }
     case "drag": {
-      draw({ flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
+      draw({ pose: "happy", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
     }
     case "fall": {
