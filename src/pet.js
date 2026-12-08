@@ -31,6 +31,10 @@ const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg 
 const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
 const DEFAULT_PET = "art-penguin";
 const VECTOR_SIZES = { small: 80, medium: 110, large: 140 }; // CSS px
+// Painted pictures leave room around the pet (all four are normalised to the same
+// visible area), so their canvas is bigger for the same on-screen size.
+const PAINTED_SIZES = { small: 120, medium: 170, large: 220 };
+const artSize = () => (look.pet.painted ? PAINTED_SIZES : VECTOR_SIZES)[look.size];
 const WALK_SPEEDS = { slow: 0.8, normal: 1.5, fast: 2.6 }; // physical px per tick (scaled by DPI below)
 
 // Behaviour settings, changed from the settings window (settings.js) and kept in localStorage.
@@ -74,9 +78,10 @@ const VECTOR_POSES = {
 function buildVector(pet) {
   const imgs = {};
   if (pet.painted) {
-    const img = new Image();
-    img.src = pet.src;
-    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = img;
+    // one picture per pose when we have it (pet.poses), otherwise the main picture
+    const cache = {};
+    const load = (src) => cache[src] ?? (cache[src] = Object.assign(new Image(), { src }));
+    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = load(pet.poses?.[pose] ?? pet.src);
     return { vector: true, n: 0, imgs };
   }
   for (const [pose, opts] of Object.entries(VECTOR_POSES)) {
@@ -108,7 +113,7 @@ function applyLook() {
   look.cells = buildCells(look.pet);
   if (look.cells.vector) {
     const dpr = window.devicePixelRatio || 1;
-    const css = VECTOR_SIZES[look.size] + 24; // room to hop, tilt and flap
+    const css = artSize() + 24; // room to hop, tilt and flap
     canvas.width = Math.round(css * dpr);
     canvas.height = Math.round(css * dpr);
     canvas.style.width = canvas.style.height = `${css}px`;
@@ -199,7 +204,7 @@ function drawVector(pose, flip, offsetY) {
   const img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
   if (!img.complete || !img.naturalWidth) return;
   const dpr = window.devicePixelRatio || 1;
-  const size = VECTOR_SIZES[look.size];
+  const size = artSize();
   const t = performance.now();
   let sx = 1, sy = 1, rot = 0, dy = offsetY * (size / 32);
   switch (pet.state) {
