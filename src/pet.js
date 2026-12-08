@@ -103,6 +103,7 @@ function applyLook() {
     canvas.style.width = canvas.style.height = `${css}px`;
     canvas.style.bottom = "0px";
     ctx.imageSmoothingEnabled = true;
+    fitWindow(css, css);
     return;
   }
   canvas.style.width = canvas.style.height = "";
@@ -113,6 +114,24 @@ function applyLook() {
   ctx.imageSmoothingEnabled = false;
   // keep the feet on the ground: hide the bottom padding below the window edge
   canvas.style.bottom = `${-(pad - Math.max(1, Math.round(scale)))}px`;
+  fitWindow(canvas.width, canvas.height);
+}
+
+// Resize the OS window to fit the pet (plus room above for hearts / zzz), so a
+// big pet or a high-DPI screen never clips it. Keeps the feet on the ground.
+async function fitWindow(cssW, cssH) {
+  if (!appWindow) return;
+  const w = Math.ceil(cssW) + 24;
+  const h = Math.ceil(cssH) + 44;
+  await appWindow.setSize(new tauri.dpi.LogicalSize(w, h));
+  await measureWorld(false);
+  if (!look.started) return; // start() places the pet itself
+  if (pet.state !== "drag" && pet.state !== "fall") {
+    world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
+    world.y = world.groundY;
+    lastSentX = lastSentY = null;
+    moveWindow();
+  }
 }
 
 function setPet(id) {
@@ -450,6 +469,7 @@ async function start() {
     }, 5000);
   }
   setState("idle", 1500);
+  look.started = true;
   setInterval(step, TICK_MS);
 }
 
