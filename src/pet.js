@@ -8,10 +8,13 @@ import { VECTOR_PETS } from "./vector-pets.js";
 
 // HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
 // Order: vector (desktop style) → HD pixel samples → analogg mono candidates.
+// Which way each drawing looks, so the pet always faces where it is going.
+// Front-facing pets are just mirrored; side-view pets must look ahead.
+const FACES_LEFT = new Set(["fish"]); // drawn looking left; every other side-view pet looks right
 const PETS = [
   ...VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, vector: true })),
-  ...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true })),
-  ...MONO_PETS,
+  ...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true, facesLeft: FACES_LEFT.has(p.id) })),
+  ...MONO_PETS.map((p) => ({ ...p, facesLeft: FACES_LEFT.has(p.id) })),
 ];
 
 // ---------- look ----------
@@ -137,7 +140,9 @@ function setSize(size) {
 
 // ---------- drawing ----------
 // pose: idle | blink | sleep | happy | walk0 | walk1. offsetY is in cells (negative = up).
+// flip = true means "moving left". Drawings that already look left are mirrored the other way.
 function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } = {}) {
+  if (look.pet.facesLeft) flip = !flip;
   const { n } = look.cells;
   if (look.cells.vector) return drawVector(pose, flip, offsetY);
   if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
@@ -200,7 +205,6 @@ function drawVector(pose, flip, offsetY) {
     dy += Math.sin(t / 600) * size * 0.05 - size * 0.06;
     rot += Math.sin(t / 600 + 1) * 0.05;
   }
-  if (look.pet.facesLeft) flip = !flip;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   // anchor at the feet (bottom centre) so squash and tilt look grounded
@@ -217,7 +221,6 @@ function drawHd(rows, { flip, offsetY }) {
   const cell = (BASE / n) * scale;
   const pad = Math.ceil(scale) * 2;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (look.pet.id === "hd-fish") flip = !flip; // the fish is drawn facing left
   if (look.pet.floats) offsetY += Math.round(Math.sin(performance.now() / 400)) - 1; // swimmers bob in the air
   for (let y = 0; y < n; y++) {
     const row = rows[y];
