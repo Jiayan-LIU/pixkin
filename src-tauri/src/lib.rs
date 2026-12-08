@@ -4,9 +4,13 @@ use tauri::{
     AppHandle, Emitter, Manager,
 };
 
-/// Pets shown in the tray menu: (id, name). The HD (desktop-style) samples come
-/// first, then the analogg mono candidates.
+/// Pets shown in the tray menu: (id, name). Vector (desktop style) first, then
+/// the HD pixel samples, then the analogg mono candidates.
 const PETS: &[(&str, &str)] = &[
+    ("v-bat", "蝙蝠"),
+    ("v-penguin", "企鹅"),
+    ("v-pirate", "海盗"),
+    ("v-fish", "鱼"),
     ("hd-bat", "蝙蝠 · 高清像素"),
     ("hd-penguin", "企鹅 · 高清像素"),
     ("hd-pirate", "海盗 · 高清像素"),
@@ -57,7 +61,7 @@ pub fn run() {
         .setup(|app| {
             let pet_menu = Submenu::with_id(app, "pets", "换形象  Pet", true)?;
             for (i, (id, name)) in PETS.iter().enumerate() {
-                if i == SHORTLIST {
+                if i == SHORTLIST || i == SHORTLIST * 2 {
                     pet_menu.append(&PredefinedMenuItem::separator(app)?)?;
                 }
                 pet_menu.append(&MenuItem::with_id(app, format!("pet:{id}"), *name, true, None::<&str>)?)?;

@@ -4,9 +4,15 @@
 
 import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
+import { VECTOR_PETS } from "./vector-pets.js";
 
 // HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
-const PETS = [...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true })), ...MONO_PETS];
+// Order: vector (desktop style) → HD pixel samples → analogg mono candidates.
+const PETS = [
+  ...VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, vector: true })),
+  ...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true })),
+  ...MONO_PETS,
+];
 
 // ---------- look ----------
 // Colours come from the analogg style spec (6 colours on near-black).
@@ -18,7 +24,8 @@ const COLORS = {
 };
 const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg screen)
 const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
-const DEFAULT_PET = "hd-bat";
+const DEFAULT_PET = "v-bat";
+const VECTOR_SIZES = { small: 80, medium: 110, large: 140 }; // CSS px
 const WALK_SPEED = 1.5; // physical px per tick (scaled by DPI below)
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -34,7 +41,27 @@ const look = {
   cells: null, // { n, open: Uint8Array, closed: Uint8Array }
 };
 
+// Vector pets: pre-render each pose's SVG into an <img> once.
+const VECTOR_POSES = {
+  idle: { eyes: "open" },
+  blink: { eyes: "closed" },
+  sleep: { eyes: "closed" },
+  happy: { eyes: "happy" },
+  walk0: { eyes: "open", step: 1 },
+  walk1: { eyes: "open", step: 2 },
+};
+function buildVector(pet) {
+  const imgs = {};
+  for (const [pose, opts] of Object.entries(VECTOR_POSES)) {
+    const img = new Image();
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(pet.draw(opts));
+    imgs[pose] = img;
+  }
+  return { vector: true, n: 0, imgs };
+}
+
 function buildCells(pet) {
+  if (pet.vector) return buildVector(pet);
   if (pet.hd) {
     const f = pet.frames;
     return { hd: true, n: f.idle.length, idle: f.idle, blink: f.blink, sleep: f.sleep, happy: f.happy, walk0: f.walk[0], walk1: f.walk[1] };
@@ -52,6 +79,17 @@ function buildCells(pet) {
 
 function applyLook() {
   look.cells = buildCells(look.pet);
+  if (look.cells.vector) {
+    const dpr = window.devicePixelRatio || 1;
+    const css = VECTOR_SIZES[look.size] + 24; // room to hop, tilt and flap
+    canvas.width = Math.round(css * dpr);
+    canvas.height = Math.round(css * dpr);
+    canvas.style.width = canvas.style.height = `${css}px`;
+    canvas.style.bottom = "0px";
+    ctx.imageSmoothingEnabled = true;
+    return;
+  }
+  canvas.style.width = canvas.style.height = "";
   const scale = SIZES[look.size];
   const pad = Math.ceil(scale) * 2; // room for the outline and a 1-cell hop
   canvas.width = BASE * scale + pad * 2;
@@ -82,6 +120,7 @@ function setSize(size) {
 // pose: idle | blink | sleep | happy | walk0 | walk1. offsetY is in cells (negative = up).
 function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } = {}) {
   const { n } = look.cells;
+  if (look.cells.vector) return drawVector(pose, flip, offsetY);
   if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
   const eyes = pose === "blink" || pose === "sleep" ? "closed" : "open";
   const grid = look.cells[eyes];
@@ -105,6 +144,52 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
         const [px, py] = at(x, y);
         ctx.fillRect(px, py, cell, cell);
       }
+}
+
+// Smooth motion for vector pets: breathing, bobbing, tilting and squash on top of the pose image.
+function drawVector(pose, flip, offsetY) {
+  const img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
+  if (!img.complete || !img.naturalWidth) return;
+  const dpr = window.devicePixelRatio || 1;
+  const size = VECTOR_SIZES[look.size];
+  const t = performance.now();
+  let sx = 1, sy = 1, rot = 0, dy = offsetY * (size / 32);
+  switch (pet.state) {
+    case "idle":
+      sy = 1 + 0.025 * Math.sin(t / 450);
+      sx = 1 - 0.015 * Math.sin(t / 450);
+      break;
+    case "sleep":
+      sy = 1 + 0.045 * Math.sin(t / 900);
+      sx = 1 - 0.03 * Math.sin(t / 900);
+      break;
+    case "walk":
+      dy -= Math.abs(Math.sin(t / 160)) * size * 0.04;
+      rot = Math.sin(t / 160) * 0.06;
+      break;
+    case "happy": {
+      const k = Math.max(0, Math.min(1, 1 - (pet.until - t) / 900));
+      sy = 1 + 0.12 * Math.sin(k * Math.PI * 2) * (1 - k);
+      sx = 2 - sy;
+      break;
+    }
+    case "drag":
+      rot = Math.sin(t / 180) * 0.15;
+      break;
+  }
+  if (look.pet.floats) {
+    dy += Math.sin(t / 600) * size * 0.05 - size * 0.06;
+    rot += Math.sin(t / 600 + 1) * 0.05;
+  }
+  if (look.pet.facesLeft) flip = !flip;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // anchor at the feet (bottom centre) so squash and tilt look grounded
+  ctx.setTransform(dpr, 0, 0, dpr, canvas.width / 2, canvas.height - 2 * dpr + dy * dpr);
+  ctx.rotate(rot);
+  ctx.scale((flip ? -1 : 1) * sx, sy);
+  ctx.drawImage(img, -size / 2, -size, size, size);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
 function drawHd(rows, { flip, offsetY }) {
@@ -227,7 +312,8 @@ function step() {
     }
     case "walk": {
       const bob = Math.floor(pet.tick / 6) % 2; // a little bounce each step
-      draw({ pose: look.cells.hd ? `walk${bob}` : "idle", flip: pet.dir < 0, offsetY: look.cells.hd ? 0 : -bob });
+      const framed = look.cells.hd || look.cells.vector;
+      draw({ pose: framed ? `walk${bob}` : "idle", flip: pet.dir < 0, offsetY: framed ? 0 : -bob });
       world.x += pet.dir * WALK_SPEED * world.scale;
       if (world.x <= world.minX || world.x >= world.maxX) {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
