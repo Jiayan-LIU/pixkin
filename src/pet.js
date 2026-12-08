@@ -62,9 +62,10 @@ const VECTOR_POSES = {
 function buildVector(pet) {
   const imgs = {};
   if (pet.painted) {
-    const img = new Image();
-    img.src = pet.src;
-    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = img;
+    // one picture per pose when we have it (pet.poses), otherwise the main picture
+    const cache = {};
+    const load = (src) => cache[src] ?? (cache[src] = Object.assign(new Image(), { src }));
+    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = load(pet.poses?.[pose] ?? pet.src);
     return { vector: true, n: 0, imgs };
   }
   for (const [pose, opts] of Object.entries(VECTOR_POSES)) {
