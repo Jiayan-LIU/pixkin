@@ -33,7 +33,7 @@ const DEFAULT_PET = "art-penguin";
 const VECTOR_SIZES = { small: 80, medium: 110, large: 140 }; // CSS px
 // Painted pictures leave room around the pet (all four are normalised to the same
 // visible area), so their canvas is bigger for the same on-screen size.
-const PAINTED_SIZES = { small: 120, medium: 170, large: 220 };
+const PAINTED_SIZES = { small: 90, medium: 120, large: 160 };
 const artSize = () => (look.pet.painted ? PAINTED_SIZES : VECTOR_SIZES)[look.size];
 const WALK_SPEED = 1.5; // physical px per tick (scaled by DPI below)
 const TICK_MS = 1000 / 30;
