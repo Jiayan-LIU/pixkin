@@ -2,9 +2,39 @@
 // A tiny state machine: idle → walk → idle → sleep …, plus drag, fall and click reactions.
 // The whole window is the pet: we move the OS window around the screen.
 
-import { FRAMES, PALETTE, SPRITE_SIZE } from "./sprites.js";
+import { PETS as MONO_PETS } from "./pets.js";
+import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
+import { VECTOR_PETS } from "./vector-pets.js";
+import { PAINTED_PETS } from "./painted-pets.js";
 
-const SCALE = 6; // 16px sprite → 96px on screen
+// HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
+// Order: painted (current desktop style) → vector → HD pixel samples → analogg mono candidates.
+// Which way each drawing looks, so the pet always faces where it is going.
+// Front-facing pets are just mirrored; side-view pets must look ahead.
+const FACES_LEFT = new Set(["fish"]); // drawn looking left; every other side-view pet looks right
+const PETS = [
+  ...PAINTED_PETS.map((p) => ({ ...p, id: `art-${p.id}`, vector: true, painted: true })),
+  ...VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, vector: true })),
+  ...HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, hd: true, facesLeft: FACES_LEFT.has(p.id) })),
+  ...MONO_PETS.map((p) => ({ ...p, facesLeft: FACES_LEFT.has(p.id) })),
+];
+
+// ---------- look ----------
+// Colours come from the analogg style spec (6 colours on near-black).
+const COLORS = {
+  body: "#F4F1EA", // 米白 cream
+  sleep: "#A19D94", // 浅灰 light grey
+  outline: "#050505", // background black, used as a thin outline so the pet reads on any wallpaper
+  heart: "#E87D4D", // 橙 orange
+};
+const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg screen)
+const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
+const DEFAULT_PET = "art-penguin";
+const VECTOR_SIZES = { small: 80, medium: 110, large: 140 }; // CSS px
+// Painted pictures leave room around the pet (all four are normalised to the same
+// visible area), so their canvas is bigger for the same on-screen size.
+const PAINTED_SIZES = { small: 90, medium: 120, large: 160 };
+const artSize = () => (look.pet.painted ? PAINTED_SIZES : VECTOR_SIZES)[look.size];
 const WALK_SPEED = 1.5; // physical px per tick (scaled by DPI below)
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -13,33 +43,209 @@ const DRAG_THRESHOLD = 4; // px the mouse must move before a press becomes a dra
 const canvas = document.getElementById("pet");
 const ctx = canvas.getContext("2d");
 const fx = document.getElementById("fx");
-canvas.width = SPRITE_SIZE * SCALE;
-canvas.height = SPRITE_SIZE * SCALE;
-ctx.imageSmoothingEnabled = false;
 
-// ---------- Tauri bridge (works without a bundler via withGlobalTauri) ----------
-const tauri = window.__TAURI__;
-const appWindow = tauri ? tauri.window.getCurrentWindow() : null;
-const { PhysicalPosition } = tauri ? tauri.dpi : {};
+const look = {
+  pet: PETS.find((p) => p.id === localStorage.getItem("pixkin.pet")) ?? PETS.find((p) => p.id === DEFAULT_PET),
+  size: SIZES[localStorage.getItem("pixkin.size")] ? localStorage.getItem("pixkin.size") : "medium",
+  cells: null, // { n, open: Uint8Array, closed: Uint8Array }
+};
+
+// Vector pets: pre-render each pose's SVG into an <img> once.
+const VECTOR_POSES = {
+  idle: { eyes: "open" },
+  blink: { eyes: "closed" },
+  sleep: { eyes: "closed" },
+  happy: { eyes: "happy" },
+  walk0: { eyes: "open", step: 1 },
+  walk1: { eyes: "open", step: 2 },
+};
+function buildVector(pet) {
+  const imgs = {};
+  if (pet.painted) {
+    // one picture per pose when we have it (pet.poses), otherwise the main picture
+    const cache = {};
+    const load = (src) => cache[src] ?? (cache[src] = Object.assign(new Image(), { src }));
+    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = load(pet.poses?.[pose] ?? pet.src);
+    return { vector: true, n: 0, imgs };
+  }
+  for (const [pose, opts] of Object.entries(VECTOR_POSES)) {
+    const img = new Image();
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(pet.draw(opts));
+    imgs[pose] = img;
+  }
+  return { vector: true, n: 0, imgs };
+}
+
+function buildCells(pet) {
+  if (pet.vector) return buildVector(pet);
+  if (pet.hd) {
+    const f = pet.frames;
+    return { hd: true, n: f.idle.length, idle: f.idle, blink: f.blink, sleep: f.sleep, happy: f.happy, walk0: f.walk[0], walk1: f.walk[1] };
+  }
+  const n = pet.rows.length;
+  const open = new Uint8Array(n * n);
+  pet.rows.forEach((row, y) => {
+    for (let x = 0; x < n; x++) if (row[x] === "#") open[y * n + x] = 1;
+  });
+  const closed = open.slice();
+  (pet.blink ?? []).forEach(([x, y]) => (closed[y * n + x] = 1));
+  (pet.off ?? []).forEach(([x, y]) => (closed[y * n + x] = 0));
+  return { n, open, closed };
+}
+
+function applyLook() {
+  look.cells = buildCells(look.pet);
+  if (look.cells.vector) {
+    const dpr = window.devicePixelRatio || 1;
+    const css = artSize() + 24; // room to hop, tilt and flap
+    canvas.width = Math.round(css * dpr);
+    canvas.height = Math.round(css * dpr);
+    canvas.style.width = canvas.style.height = `${css}px`;
+    canvas.style.bottom = "0px";
+    ctx.imageSmoothingEnabled = true;
+    fitWindow(css, css);
+    return;
+  }
+  canvas.style.width = canvas.style.height = "";
+  const scale = SIZES[look.size];
+  const pad = Math.ceil(scale) * 2; // room for the outline and a 1-cell hop
+  canvas.width = BASE * scale + pad * 2;
+  canvas.height = BASE * scale + pad * 2;
+  ctx.imageSmoothingEnabled = false;
+  // keep the feet on the ground: hide the bottom padding below the window edge
+  canvas.style.bottom = `${-(pad - Math.max(1, Math.round(scale)))}px`;
+  fitWindow(canvas.width, canvas.height);
+}
+
+// Resize the OS window to fit the pet (plus room above for hearts / zzz), so a
+// big pet or a high-DPI screen never clips it. Keeps the feet on the ground.
+async function fitWindow(cssW, cssH) {
+  if (!appWindow) return;
+  const w = Math.ceil(cssW) + 24;
+  const h = Math.ceil(cssH) + 44;
+  await appWindow.setSize(new tauri.dpi.LogicalSize(w, h));
+  await measureWorld(false);
+  if (!look.started) return; // start() places the pet itself
+  if (pet.state !== "drag" && pet.state !== "fall") {
+    world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
+    world.y = world.groundY;
+    lastSentX = lastSentY = null;
+    moveWindow();
+  }
+}
+
+function setPet(id) {
+  const pet = PETS.find((p) => p.id === id);
+  if (!pet) return;
+  look.pet = pet;
+  localStorage.setItem("pixkin.pet", id);
+  applyLook();
+  setState("happy", 900);
+  floatText(pet.name);
+}
+
+function setSize(size) {
+  if (!SIZES[size]) return;
+  look.size = size;
+  localStorage.setItem("pixkin.size", size);
+  applyLook();
+}
 
 // ---------- drawing ----------
-function draw(frame, { flip = false, offsetY = 0 } = {}) {
+// pose: idle | blink | sleep | happy | walk0 | walk1. offsetY is in cells (negative = up).
+// flip = true means "moving left". Drawings that already look left are mirrored the other way.
+function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } = {}) {
+  if (look.pet.facesLeft) flip = !flip;
+  const { n } = look.cells;
+  if (look.cells.vector) return drawVector(pose, flip, offsetY);
+  if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
+  const eyes = pose === "blink" || pose === "sleep" ? "closed" : "open";
+  const grid = look.cells[eyes];
+  const scale = SIZES[look.size];
+  const cell = (BASE / n) * scale;
+  const line = Math.max(1, Math.round(scale)); // outline thickness in screen px
+  const pad = Math.ceil(scale) * 2;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.save();
-  if (flip) {
-    ctx.translate(canvas.width, 0);
-    ctx.scale(-1, 1);
+  const at = (x, y) => [pad + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell];
+  ctx.fillStyle = COLORS.outline;
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      if (grid[y * n + x]) {
+        const [px, py] = at(x, y);
+        ctx.fillRect(px - line, py - line, cell + line * 2, cell + line * 2);
+      }
+  ctx.fillStyle = color;
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      if (grid[y * n + x]) {
+        const [px, py] = at(x, y);
+        ctx.fillRect(px, py, cell, cell);
+      }
+}
+
+// Smooth motion for vector pets: breathing, bobbing, tilting and squash on top of the pose image.
+function drawVector(pose, flip, offsetY) {
+  const img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
+  if (!img.complete || !img.naturalWidth) return;
+  const dpr = window.devicePixelRatio || 1;
+  const size = artSize();
+  const t = performance.now();
+  let sx = 1, sy = 1, rot = 0, dy = offsetY * (size / 32);
+  switch (pet.state) {
+    case "idle":
+      sy = 1 + 0.025 * Math.sin(t / 450);
+      sx = 1 - 0.015 * Math.sin(t / 450);
+      break;
+    case "sleep":
+      sy = 1 + 0.045 * Math.sin(t / 900);
+      sx = 1 - 0.03 * Math.sin(t / 900);
+      break;
+    case "walk":
+      dy -= Math.abs(Math.sin(t / 160)) * size * 0.04;
+      rot = Math.sin(t / 160) * 0.06;
+      break;
+    case "happy": {
+      const k = Math.max(0, Math.min(1, 1 - (pet.until - t) / 900));
+      sy = 1 + 0.12 * Math.sin(k * Math.PI * 2) * (1 - k);
+      sx = 2 - sy;
+      break;
+    }
+    case "drag":
+      rot = Math.sin(t / 180) * 0.15;
+      break;
   }
-  for (let y = 0; y < frame.length; y++) {
-    const row = frame[y];
-    for (let x = 0; x < row.length; x++) {
-      const color = PALETTE[row[x]];
-      if (!color) continue;
-      ctx.fillStyle = color;
-      ctx.fillRect(x * SCALE, (y + offsetY) * SCALE, SCALE, SCALE);
+  if (look.pet.floats) {
+    dy += Math.sin(t / 600) * size * 0.05 - size * 0.06;
+    rot += Math.sin(t / 600 + 1) * 0.05;
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // anchor at the feet (bottom centre) so squash and tilt look grounded
+  ctx.setTransform(dpr, 0, 0, dpr, canvas.width / 2, canvas.height - 2 * dpr + dy * dpr);
+  ctx.rotate(rot);
+  ctx.scale((flip ? -1 : 1) * sx, sy);
+  if (look.pet.painted && pet.state === "sleep") ctx.filter = "brightness(0.8) saturate(0.85)";
+  ctx.drawImage(img, -size / 2, -size, size, size);
+  ctx.filter = "none";
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+function drawHd(rows, { flip, offsetY }) {
+  const n = rows.length;
+  const scale = SIZES[look.size];
+  const cell = (BASE / n) * scale;
+  const pad = Math.ceil(scale) * 2;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (look.pet.floats) offsetY += Math.round(Math.sin(performance.now() / 400)) - 1; // swimmers bob in the air
+  for (let y = 0; y < n; y++) {
+    const row = rows[y];
+    for (let x = 0; x < n; x++) {
+      const c = HD_PALETTE[row[x]];
+      if (!c) continue;
+      ctx.fillStyle = c;
+      ctx.fillRect(pad + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell, cell, cell);
     }
   }
-  ctx.restore();
 }
 
 function floatText(text, cls = "") {
@@ -50,6 +256,11 @@ function floatText(text, cls = "") {
   fx.appendChild(el);
   setTimeout(() => el.remove(), 2200);
 }
+
+// ---------- Tauri bridge (works without a bundler via withGlobalTauri) ----------
+const tauri = window.__TAURI__;
+const appWindow = tauri ? tauri.window.getCurrentWindow() : null;
+const { PhysicalPosition } = tauri ? tauri.dpi : {};
 
 // ---------- world (screen) ----------
 const world = {
@@ -132,13 +343,14 @@ function step() {
   switch (pet.state) {
     case "idle": {
       const blinking = pet.tick % 90 < 4;
-      draw(blinking ? FRAMES.blink[0] : FRAMES.idle[0], { flip: pet.dir < 0 });
+      draw({ pose: blinking ? "blink" : "idle", flip: pet.dir < 0 });
       if (now > pet.until) pickNext();
       break;
     }
     case "walk": {
-      const frameIdx = Math.floor(pet.tick / 6) % FRAMES.walk.length;
-      draw(FRAMES.walk[frameIdx], { flip: pet.dir < 0, offsetY: frameIdx });
+      const bob = Math.floor(pet.tick / 6) % 2; // a little bounce each step
+      const framed = look.cells.hd || look.cells.vector;
+      draw({ pose: framed ? `walk${bob}` : "idle", flip: pet.dir < 0, offsetY: framed ? 0 : -bob });
       world.x += pet.dir * WALK_SPEED * world.scale;
       if (world.x <= world.minX || world.x >= world.maxX) {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
@@ -149,7 +361,7 @@ function step() {
       break;
     }
     case "sleep": {
-      draw(FRAMES.sleep[0], { offsetY: pet.tick % 60 < 30 ? 0 : 0.5 });
+      draw({ pose: "sleep", color: COLORS.sleep });
       if (pet.tick % 45 === 0) floatText("z", "zzz");
       if (now > pet.until) setState("idle", rand(1500, 3000));
       break;
@@ -157,17 +369,17 @@ function step() {
     case "happy": {
       // a little hop: up then down
       const t = 1 - (pet.until - now) / 900;
-      const hop = -Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 3;
-      draw(FRAMES.happy[0], { flip: pet.dir < 0, offsetY: hop });
+      const hop = -Math.round(Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 3);
+      draw({ pose: "happy", flip: pet.dir < 0, offsetY: hop });
       if (now > pet.until) setState("idle", rand(1000, 2500));
       break;
     }
     case "drag": {
-      draw(FRAMES.drag[0], { flip: pet.dir < 0, offsetY: (pet.tick % 10 < 5 ? -0.5 : 0) });
+      draw({ pose: "happy", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
     }
     case "fall": {
-      draw(FRAMES.drag[0], { flip: pet.dir < 0 });
+      draw({ flip: pet.dir < 0 });
       pet.vy += GRAVITY * world.scale;
       world.y += pet.vy;
       if (world.y >= world.groundY) {
@@ -235,6 +447,12 @@ setInterval(() => {
 
 // ---------- start ----------
 async function start() {
+  applyLook();
+  if (tauri) {
+    // the tray menu tells us which pet / size to show
+    tauri.event.listen("pixkin://pet", (e) => setPet(e.payload));
+    tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
+  }
   await measureWorld();
   if (appWindow) {
     // start somewhere along the bottom of the screen
@@ -251,6 +469,7 @@ async function start() {
     }, 5000);
   }
   setState("idle", 1500);
+  look.started = true;
   setInterval(step, TICK_MS);
 }
 
