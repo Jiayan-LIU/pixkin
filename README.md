@@ -25,6 +25,7 @@ Pixkin 是一个开源的像素风桌面宠物，用 [Tauri](https://tauri.app)�
 - 🖱️ 可以用鼠标拖着走，松手会掉回地面
 - 💗 点一下会开心地跳起来，双击会轮流转圈、挥手
 - 🍎 右键可以喂食、摸摸头、哄它睡觉，也能打开设置或隐藏它
+- 🪟 会跳到打开的窗口顶上坐着，窗口一动就掉下来
 - 💤 你离开一会儿，它也会睡着，等你回来再醒
 - 💧 定时提醒你喝水、让眼睛休息一下
 - 🧭 托盘图标：显示 / 隐藏、退出
@@ -90,6 +91,7 @@ Pixkin is an open-source pixel-art desktop pet built with [Tauri](https://tauri.
 - 🖱️ Drag it anywhere; let go and it drops back down
 - 💗 Click for a happy hop, or double-click to alternate between a spin and a wave
 - 🍎 Right-click to feed it, pat its head, put it to sleep, open settings or hide it
+- 🪟 Hops onto the top edge of open windows and falls off when they move
 - 💤 Falls asleep while you’re away and wakes up when you return
 - 💧 Reminds you to drink water and rest your eyes
 - 🧭 Tray icon: show / hide, quit

@@ -96,7 +96,7 @@ export function initAnalogg(api) {
     if (!api.setState(r.state, r.ms, "action")) return;
     pending.delete(name);
     const text = typeof r.text === "function" ? r.text(counts) : r.text;
-    if (text) api.floatText(text);
+    if (text) api.floatText(text, "badge");
     lastReact = performance.now();
     lastMs = r.ms;
   }

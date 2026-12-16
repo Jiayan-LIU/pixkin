@@ -22,6 +22,17 @@ export function isAway(seconds, previous, away) {
 
 export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
+// Time and velocity use the original 30 Hz tick. Sample the exact apex once.
+export function fallStep(vy, gravity, ticks) {
+  const apex = vy < 0 ? -vy / gravity : Infinity;
+  const dt = Math.min(ticks, apex);
+  return {
+    dy: (vy + gravity * dt / 2) * dt,
+    vy: dt === apex ? 0 : vy + gravity * dt,
+    remaining: ticks - dt,
+  };
+}
+
 // Grow by whole CSS pixels on quarter-step DPIs. Keep both halves of the
 // horizontal expansion integral in physical pixels, even at 125%.
 export function windowSize(baseW, baseH, width, height, scale) {

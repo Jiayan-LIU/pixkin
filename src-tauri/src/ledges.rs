@@ -31,7 +31,7 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
@@ -64,11 +64,10 @@ mod imp {
             &mut r as *mut RECT as *mut _,
             std::mem::size_of::<RECT>() as u32,
         );
-        if hr == 0 || GetWindowRect(hwnd, &mut r) != 0 {
-            Some(r)
-        } else {
-            None
+        if hr < 0 && GetWindowRect(hwnd, &mut r) == 0 {
+            return None;
         }
+        Some(r)
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -88,6 +87,18 @@ mod imp {
         if GetWindowTextLengthW(hwnd) == 0 {
             return 1; // untitled helper windows (overlays, popups…)
         }
+        let class = class_name(hwnd);
+        if SKIP_CLASSES.contains(&class.as_str()) {
+            return 1;
+        }
+        // Another Pixkin pet need not have WS_EX_TRANSPARENT.
+        if class == "Tauri Window" {
+            let mut title = [0u16; 8];
+            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            if n == 6 && title[..6].iter().copied().eq("Pixkin".encode_utf16()) {
+                return 1;
+            }
+        }
         // windows on other virtual desktops and suspended store apps are "cloaked"
         let mut cloaked = 0u32;
         let hr = DwmGetWindowAttribute(
@@ -96,10 +107,7 @@ mod imp {
             &mut cloaked as *mut u32 as *mut _,
             std::mem::size_of::<u32>() as u32,
         );
-        if hr == 0 && cloaked != 0 {
-            return 1;
-        }
-        if SKIP_CLASSES.contains(&class_name(hwnd).as_str()) {
+        if hr >= 0 && cloaked != 0 {
             return 1;
         }
         if let Some(r) = frame(hwnd) {

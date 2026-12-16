@@ -1,10 +1,12 @@
 mod bridge;
 
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, RunEvent, State, WindowEvent,
+    webview::{Color, PageLoadEvent},
+    AppHandle, Emitter, Manager, RunEvent, State, Theme, WebviewWindow, WebviewWindowBuilder,
 };
 mod ledges;
 
@@ -20,12 +22,55 @@ fn toggle_pet(app: &AppHandle) {
     }
 }
 
+fn build_settings(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "settings")
+        .ok_or(tauri::Error::WindowNotFound)?;
+    let background = match app.get_webview_window("main").and_then(|w| w.theme().ok()) {
+        Some(Theme::Dark) => Color(0x23, 0x21, 0x1f, 255),
+        _ => Color(0xf6, 0xf1, 0xe8, 255),
+    };
+    let (loaded, ready) = mpsc::channel();
+    let window = WebviewWindowBuilder::from_config(app, config)?
+        .background_color(background)
+        .on_page_load(move |_, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                let _ = loaded.send(());
+            }
+        })
+        .build()?;
+    // Show the themed background if navigation stalls.
+    let _ = ready.recv_timeout(Duration::from_secs(3));
+    Ok(window)
+}
+
 fn open_settings(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("settings") {
-        let _ = window.unminimize();
+    static OPENING: Mutex<()> = Mutex::new(());
+    let app = app.clone();
+    // WebView2 creation and the load wait must stay off the UI thread.
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_guard) = OPENING.try_lock() else {
+            return;
+        };
+        let window = if let Some(window) = app.get_webview_window("settings") {
+            let _ = window.unminimize();
+            window
+        } else {
+            match build_settings(&app) {
+                Ok(window) => window,
+                Err(e) => {
+                    eprintln!("pixkin: could not open settings: {e}");
+                    return;
+                }
+            }
+        };
         let _ = window.show();
         let _ = window.set_focus();
-    }
+    });
 }
 
 #[tauri::command]
@@ -277,22 +322,16 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // closing the settings window only hides it, so the pet keeps running
-            if window.label() == "settings" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-            }
-        })
         .build(tauri::generate_context!())
         .expect("error while building Pixkin")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Explicit Quit supplies an exit code.
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::Exit => {
                 if let Some(file) = bridge_file(app) {
                     let _ = std::fs::remove_file(file);
                 }
             }
+            _ => {}
         });
 }

@@ -6,6 +6,7 @@ import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
 import { VECTOR_PETS } from "./vector-pets.js";
 import { PAINTED_PETS } from "./painted-pets.js";
+import { REMINDERS } from "./pet-logic.js";
 
 const tauri = window.__TAURI__;
 const emit = (event, payload) => tauri?.event.emit(event, payload);
@@ -46,23 +47,56 @@ function set(key, value) {
   else emit("pixkin://pref", { key, value });
 }
 
-let toastTimer = 0;
-function toast(text) {
-  const el = $("toast");
-  el.textContent = text;
-  el.classList.add("show");
+let toastTimer;
+function hideToast() {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 1600);
+  $("toast").classList.remove("show");
+  $("toast").textContent = "";
 }
 
-// ---------- tabs ----------
+function toast(text) {
+  if (document.hidden) return;
+  clearTimeout(toastTimer);
+  $("toast").textContent = text;
+  $("toast").classList.add("show");
+  toastTimer = setTimeout(hideToast, 1800);
+}
+
+// ---------- tabs and keyboard navigation ----------
+function bindArrows(buttons) {
+  buttons.forEach((button, index) => {
+    button.addEventListener("keydown", (event) => {
+      const next = {
+        ArrowUp: index - 1, ArrowLeft: index - 1,
+        ArrowDown: index + 1, ArrowRight: index + 1,
+        Home: 0, End: buttons.length - 1,
+      }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const target = buttons[(next + buttons.length) % buttons.length];
+      target.focus();
+      target.click();
+    });
+  });
+}
+
 function bindTabs() {
-  document.querySelectorAll(".tab").forEach((tab) =>
+  const tabs = document.querySelectorAll(".tab");
+  bindArrows(tabs);
+  tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t === tab));
-      document.querySelectorAll(".page").forEach((p) => p.classList.toggle("on", p.id === `page-${tab.dataset.page}`));
-    }),
-  );
+      if (tab.getAttribute("aria-selected") === "true") return;
+      for (const t of tabs) {
+        t.setAttribute("aria-selected", t === tab);
+        t.tabIndex = t === tab ? 0 : -1;
+        $(t.getAttribute("aria-controls")).hidden = t !== tab;
+      }
+      document.querySelector("main").scrollTop = 0;
+      cancelReset();
+      hideToast();
+      preview.play();
+    });
+  });
 }
 
 // ---------- thumbnails for the older pixel / vector pets ----------
@@ -107,10 +141,10 @@ function drawThumb(canvas, pet) {
   each((x, y) => ctx.fillRect(x, y, Math.ceil(cell), Math.ceil(cell)));
 }
 
-function petPicture(pet) {
+function petPicture(pet, src = pet.src) {
   if (pet.kind === "painted") {
     const img = new Image();
-    img.src = pet.src;
+    img.src = src;
     img.alt = "";
     img.draggable = false;
     return img;
@@ -135,6 +169,15 @@ function petCard(pet) {
 function buildPets() {
   const main = $("main-pets");
   MAIN.forEach((pet) => main.append(petCard(pet)));
+  $("more").addEventListener("toggle", () => {
+    if ($("more").open && !$("old-pets").firstChild) {
+      buildOldPets();
+      markPet(preview.pet.id);
+    }
+  });
+}
+
+function buildOldPets() {
   const old = $("old-pets");
   for (const group of OLD_GROUPS) {
     const h = document.createElement("div");
@@ -145,22 +188,17 @@ function buildPets() {
     group.pets.forEach((pet) => grid.append(petCard(pet)));
     old.append(h, grid);
   }
-  markPet(get("pet"));
 }
 
 function markPet(id) {
-  document.querySelectorAll(".card").forEach((c) => c.classList.toggle("on", c.dataset.id === id));
-  // keep an old pet visible if it is the chosen one
-  if (!MAIN.some((p) => p.id === id)) $("more").open = true;
+  document.querySelectorAll(".card").forEach((c) => c.setAttribute("aria-pressed", c.dataset.id === id));
 }
 
 function choosePet(id) {
   const pet = ALL.find((p) => p.id === id);
   if (!pet) return;
   set("pet", id);
-  markPet(id);
-  preview.show(pet);
-  preview.play("happy");
+  preview.show(pet, true);
 }
 
 // ---------- live preview ----------
@@ -181,149 +219,163 @@ const POSE_LABELS = {
   startled: "吓一跳",
   worried: "担心",
 };
-// walk0/walk1 show up as one "walk" chip; blink is part of idle
-const posesOf = (pet) =>
-  ["idle", ...new Set(Object.keys(pet.poses ?? {}).map((p) => (p.startsWith("walk") ? "walk" : p)))].filter(
-    (p) => POSE_LABELS[p] && p !== "blink",
-  );
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 const preview = {
-  pet: null,
-  pose: "idle", // the chip that is selected
-  timers: [],
   wrap: $("pet-wrap"),
-  img: $("preview"),
-  canvas: $("preview-canvas"),
-
-  clear() {
-    this.timers.forEach(clearInterval);
-    this.timers.forEach(clearTimeout);
-    this.timers = [];
-  },
-
-  frame(name) {
-    const p = this.pet;
-    if (p.kind !== "painted") return;
-    this.img.src = name === "idle" ? p.src : p.poses[name] ?? p.src;
-  },
+  pose: "idle", // selected chip, even during a pat
+  timer: null,
 
   resize() {
     const px = sizePx(this.pet, get("size"));
     this.wrap.style.width = this.wrap.style.height = `${px}px`;
   },
 
-  show(pet) {
+  show(pet, greet = false) {
     this.pet = pet;
-    $("pet-name").textContent = pet.name;
     const painted = pet.kind === "painted";
-    this.img.hidden = !painted;
-    this.canvas.hidden = painted;
-    if (!painted) drawThumb(this.canvas, pet);
-    else buildChips(pet);
-    $("poses").hidden = !painted;
+    if (!painted) $("more").open = true;
+    markPet(pet.id);
+    $("pet-name").textContent = pet.name;
     this.resize();
-    this.play(painted ? this.pose : "idle");
+    $("poses").hidden = !painted;
+    this.frames = { idle: petPicture(pet) };
+    if (painted) {
+      for (const [pose, src] of Object.entries(pet.poses)) {
+        this.frames[pose] = petPicture(pet, src);
+      }
+      buildChips(pet);
+    } else {
+      this.pose = "idle";
+      $("poses").replaceChildren();
+    }
+    $("messenger").replaceChildren(petPicture(pet, pet.poses?.wave));
+    this.play(greet ? "happy" : this.pose);
   },
 
-  // pose: idle | walk | happy | look | yawn | sleep | drag
-  play(pose) {
-    this.clear();
-    const w = this.wrap;
-    w.className = "pet-wrap";
-    w.classList.toggle("flip", !!this.pet.facesLeft && pose === "walk");
-    void w.offsetWidth; // restart CSS animations
-    const back = () => this.play(this.pose);
-    switch (pose) {
-      case "walk": {
-        let step = 0;
-        this.frame("walk0");
-        w.classList.add(this.pet.floats ? "float" : "walk");
-        this.timers.push(setInterval(() => this.frame(`walk${++step % 2}`), 200));
-        break;
-      }
-      case "happy":
-        this.frame("happy");
-        w.classList.add("hop");
-        hearts();
-        if (this.pose !== "happy") this.timers.push(setTimeout(back, 900));
-        else this.timers.push(setTimeout(() => this.play("happy"), 1400));
-        break;
-      case "drag":
-        this.frame("drag");
-        w.classList.add("drag");
-        break;
-      case "sleep":
-      case "look":
-      case "yawn":
-        this.frame(pose);
-        w.classList.add(this.pet.floats ? "float" : "breathe");
-        break;
-      default: {
-        this.frame("idle");
-        w.classList.add(this.pet.floats ? "float" : "breathe");
-        // blink every few seconds
-        this.timers.push(
-          setInterval(() => {
-            this.frame("blink");
-            setTimeout(() => this.pose === "idle" && this.frame("idle"), 160);
-          }, 3200),
-        );
-      }
+  // Keep the previous picture until the requested frame is ready.
+  frame(name) {
+    const next = this.frames[name] ?? this.frames.idle;
+    this.pending = next;
+    const display = () => {
+      if (this.pending === next && this.wrap.firstChild !== next) this.wrap.replaceChildren(next);
+    };
+    if (next instanceof HTMLImageElement && !next.complete) {
+      next.onload = display;
+      next.onerror = () => {
+        if (this.pending === next && name !== "idle") this.frame("idle");
+      };
+    } else if (next.naturalWidth === 0 && name !== "idle") {
+      this.frame("idle");
+    } else {
+      display();
     }
+  },
+
+  play(pose = this.pose) {
+    clearTimeout(this.timer);
+    this.pending = null;
+    const w = this.wrap;
+    w.removeAttribute("data-pose");
+    if (document.hidden || $("page-pet").hidden) return;
+
+    const walk = pose === "walk";
+    w.classList.toggle("flip", walk && !!this.pet.facesLeft);
+    w.classList.toggle("float", !!this.pet.floats);
+    this.frame(walk ? "walk0" : pose);
+    void w.offsetWidth; // replay one-shot motions
+    w.dataset.pose = pose;
+
+    if (pose !== this.pose) {
+      this.timer = setTimeout(() => this.play(), 900);
+    } else if (!reducedMotion.matches) {
+      // One cancellable timeout covers both halves of a blink or step.
+      if (walk) this.alternate("walk1", "walk0", 200, 200);
+      if (pose === "idle" && this.frames.blink) this.alternate("blink", "idle", 3200, 160);
+    }
+  },
+
+  alternate(next, back, delay, duration) {
+    this.timer = setTimeout(() => {
+      this.frame(next);
+      this.alternate(back, next, duration, delay);
+    }, delay);
   },
 };
 
-function hearts() {
-  const fx = $("stage-fx");
-  const el = document.createElement("div");
-  el.className = "heart";
-  el.textContent = "♥";
-  el.style.left = `calc(50% + ${Math.round(Math.random() * 40 - 20)}px)`;
-  fx.append(el);
-  setTimeout(() => el.remove(), 1200);
-}
-
 function buildChips(pet) {
   const box = $("poses");
-  box.textContent = "";
-  const poses = posesOf(pet);
+  box.replaceChildren();
+  const poses = Object.keys(POSE_LABELS).filter((p) => p === "idle" || pet.poses[p === "walk" ? "walk0" : p]);
   if (!poses.includes(preview.pose)) preview.pose = "idle";
   for (const pose of poses) {
     const chip = document.createElement("button");
-    chip.className = "chip" + (pose === preview.pose ? " on" : "");
+    chip.className = "chip";
     chip.textContent = POSE_LABELS[pose];
+    chip.setAttribute("aria-pressed", pose === preview.pose);
     chip.addEventListener("click", () => {
       preview.pose = pose;
-      box.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", c === chip));
-      preview.play(pose);
+      for (const button of box.children) button.setAttribute("aria-pressed", button === chip);
+      preview.play();
     });
     box.append(chip);
   }
 }
 
 function buildPreview() {
-  // a pose picture that is not drawn yet falls back to the idle one
-  preview.img.addEventListener("error", () => {
-    if (preview.pet?.src && !preview.img.src.endsWith(preview.pet.src)) preview.img.src = preview.pet.src;
+  $("stage").addEventListener("click", () => preview.play("happy"));
+  reducedMotion.addEventListener("change", () => preview.play());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      hideToast();
+      cancelReset();
+    }
+    preview.play();
   });
-  // pat on the head
-  $("stage").addEventListener("click", () => preview.pet.kind === "painted" ? preview.play("happy") : hearts());
-  // preload every pose so switching never flickers
-  for (const p of MAIN) Object.values(p.poses).forEach((src) => (new Image().src = src));
   preview.show(ALL.find((p) => p.id === get("pet")) ?? MAIN[0]);
 }
 
-// ---------- segmented buttons & switches ----------
-function bindControls() {
-  document.querySelectorAll(".seg[data-pref]").forEach((seg) => {
-    const key = seg.dataset.pref;
-    seg.addEventListener("click", (e) => {
-      const b = e.target.closest("button");
-      if (!b) return;
-      set(key, b.dataset.value);
-      markSeg(seg, b.dataset.value);
-      if (key === "size") preview.resize();
+function bindReminders() {
+  $("bubble").textContent = REMINDERS.drink;
+  document.querySelectorAll("[data-reminder]").forEach((group) => {
+    const key = group.dataset.reminder;
+    const illustrate = () => { $("bubble").textContent = REMINDERS[key]; };
+    group.addEventListener("pointerenter", illustrate);
+    group.addEventListener("focusin", illustrate);
+    group.querySelector(".btn").addEventListener("click", () => {
+      illustrate();
+      if (!$("visible").checked) return toast("先把桌宠显示出来");
+      emit("pixkin://remind", key);
     });
+  });
+}
+
+// ---------- segmented buttons & switches ----------
+let resetTimer;
+function cancelReset() {
+  clearTimeout(resetTimer);
+  resetTimer = null;
+  $("reset").textContent = "恢复默认";
+  $("reset").classList.remove("confirm");
+}
+
+function bindControls() {
+  document.querySelectorAll(".seg").forEach((seg) => {
+    const key = seg.dataset.pref;
+    const buttons = seg.querySelectorAll("button");
+    bindArrows(buttons);
+    buttons.forEach((button) => {
+      button.setAttribute("role", "radio");
+      button.addEventListener("click", () => {
+        set(key, button.dataset.value);
+        markSeg(seg, button.dataset.value);
+        if (key === "size") preview.resize();
+      });
+    });
+  });
+  document.querySelectorAll(".switch").forEach((input) => {
+    input.setAttribute("role", "switch");
+    input.setAttribute("aria-label", input.closest("label").querySelector("b").textContent);
   });
   document.querySelectorAll("input.switch[data-pref]").forEach((input) => {
     input.addEventListener("change", () => {
@@ -358,13 +410,17 @@ function bindControls() {
   });
 
   $("reset").addEventListener("click", () => {
-    for (const [key, value] of Object.entries(DEFAULTS)) {
-      localStorage.removeItem(`pixkin.${key}`);
-      set(key, value);
+    if (!resetTimer) {
+      $("reset").textContent = "确定恢复？";
+      $("reset").classList.add("confirm");
+      resetTimer = setTimeout(cancelReset, 3000);
+      return;
     }
+    cancelReset();
+    for (const [key, value] of Object.entries(DEFAULTS)) set(key, value);
     syncControls();
-    markPet(DEFAULTS.pet);
-    preview.show(ALL.find((p) => p.id === DEFAULTS.pet));
+    preview.pose = "idle";
+    preview.show(MAIN.find((p) => p.id === DEFAULTS.pet));
     toast("已恢复默认设置");
   });
 
@@ -373,16 +429,25 @@ function bindControls() {
 }
 
 function markSeg(seg, value) {
-  seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === value));
+  const buttons = seg.querySelectorAll("button");
+  const selected = [...buttons].find((b) => b.dataset.value === value);
+  for (const button of buttons) {
+    button.setAttribute("aria-checked", button === selected);
+    button.tabIndex = button === (selected ?? buttons[0]) ? 0 : -1;
+  }
 }
 
 function syncNeeds() {
-  document.querySelectorAll("[data-needs]").forEach((row) => row.classList.toggle("off", !get(row.dataset.needs)));
+  document.querySelectorAll("[data-needs]").forEach((row) => {
+    const disabled = !get(row.dataset.needs);
+    row.classList.toggle("off", disabled);
+    row.querySelectorAll("button, input").forEach((control) => (control.disabled = disabled));
+  });
 }
 
 function syncControls() {
   syncNeeds();
-  document.querySelectorAll(".seg[data-pref]").forEach((seg) => markSeg(seg, get(seg.dataset.pref)));
+  document.querySelectorAll(".seg").forEach((seg) => markSeg(seg, get(seg.dataset.pref)));
   document.querySelectorAll("input.switch[data-pref]").forEach((input) => (input.checked = get(input.dataset.pref)));
 }
 
@@ -398,11 +463,14 @@ async function start() {
   buildPets();
   buildPreview();
   bindControls();
-  await refreshLive();
-  window.addEventListener("focus", refreshLive);
+  bindReminders();
   if (tauri) {
+    await refreshLive();
+    window.addEventListener("focus", refreshLive);
     const version = await tauri.app.getVersion().catch(() => null);
     if (version) $("version").textContent = `版本 ${version}`;
+  } else {
+    $("visible").checked = true;
   }
 }
 

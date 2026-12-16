@@ -4,134 +4,174 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pixkin 设置</title>
+    <link rel="icon" href="logo.png" />
     <link rel="stylesheet" href="settings.css" />
   </head>
   <body>
     <nav class="side">
-      <div class="brand">
-        <img src="logo.png" alt="" />
-        <span>Pixkin</span>
+      <div class="brand"><img src="logo.png" alt="" />Pixkin</div>
+      <div role="tablist" aria-label="设置" aria-orientation="vertical">
+        <button class="tab" role="tab" id="tab-pet" aria-controls="page-pet" aria-selected="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 10 3 4q4 0 6 3a13 13 0 0 1 6 0q2-3 6-3l-1 6q1 2 1 4c0 4-4 7-9 7s-9-3-9-7q0-2 1-4Z"/>
+            <path d="M8 12v1m8-1v1m-5 2 1 1 1-1"/>
+          </svg>宠物
+        </button>
+        <button class="tab" role="tab" id="tab-behave" aria-controls="page-behave" aria-selected="false" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <ellipse cx="4" cy="10" rx="1.6" ry="2.2"/><ellipse cx="9" cy="5.5" rx="1.7" ry="2.4"/>
+            <ellipse cx="15" cy="5.5" rx="1.7" ry="2.4"/><ellipse cx="20" cy="10" rx="1.6" ry="2.2"/>
+            <path d="M5 18c0-2 4-7 7-7s7 5 7 7c0 5-5 2-7 2s-7 3-7-2Z"/>
+          </svg>行为
+        </button>
+        <button class="tab" role="tab" id="tab-remind" aria-controls="page-remind" aria-selected="false" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2v2m-7 7a7 7 0 1 1 14 0c0 3 1 4 2 6H3c1-2 2-3 2-6Zm4.5 9q2.5 3 5 0"/>
+          </svg>提醒
+        </button>
+        <button class="tab" role="tab" id="tab-general" aria-controls="page-general" aria-selected="false" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+          </svg>通用
+        </button>
+        <button class="tab" role="tab" id="tab-about" aria-controls="page-about" aria-selected="false" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v.2M10.5 11.5H12V17h1.5"/>
+          </svg>关于
+        </button>
       </div>
-      <button class="tab on" data-page="pet"><span class="ico">🐧</span>宠物</button>
-      <button class="tab" data-page="behave"><span class="ico">🐾</span>行为</button>
-      <button class="tab" data-page="remind"><span class="ico">⏰</span>提醒</button>
-      <button class="tab" data-page="general"><span class="ico">⚙</span>通用</button>
-      <button class="tab" data-page="about"><span class="ico">ⓘ</span>关于</button>
       <div class="side-foot">改动会立刻生效<br />并自动保存</div>
     </nav>
 
     <main>
       <!-- 宠物 -->
-      <section class="page on" id="page-pet">
-        <div class="stage" id="stage" title="点一下摸摸它">
-          <div class="ground"></div>
-          <div class="pet-wrap" id="pet-wrap">
-            <img id="preview" alt="" draggable="false" />
-            <canvas id="preview-canvas" hidden></canvas>
+      <section role="tabpanel" id="page-pet" aria-labelledby="tab-pet">
+        <div class="stage">
+          <svg class="landscape" viewBox="0 0 540 120" preserveAspectRatio="none" aria-hidden="true">
+            <path fill="var(--hill)" d="M0 45Q58 35 147 66T345 71Q489 24 540 38V120H0Z"/>
+            <path fill="var(--ground)" d="M0 54Q76 82 191 79T391 69Q475 71 540 56V120H0Z"/>
+            <g fill="none" stroke="var(--grass)" stroke-linecap="round" stroke-width="2">
+              <path d="M54 80q-1-4-5-6m9 5 2-9m3 10 5-5M137 102l-3-4m8 4 3-5M462 90l-5-6m9 5 1-10m4 10 5-4M410 74l-2-5m7 4 3-5"/>
+            </g>
+          </svg>
+          <button id="stage" aria-label="摸摸它" title="点一下摸摸它">
+            <span id="pet-wrap"></span>
+          </button>
+          <div class="stage-label"><b id="pet-name"></b>实际大小</div>
+          <div class="seg" data-pref="size" role="radiogroup" aria-label="桌宠大小">
+            <button data-value="small">小</button>
+            <button data-value="medium">中</button>
+            <button data-value="large">大</button>
           </div>
-          <div id="stage-fx"></div>
-          <div class="stage-label"><b id="pet-name">企鹅</b><span id="size-hint">实际大小</span></div>
         </div>
-        <div class="poses" id="poses"></div>
+        <div id="poses" role="group" aria-label="试试动作"></div>
 
         <h2>选一只</h2>
         <div class="cards" id="main-pets"></div>
-
-        <h2>大小</h2>
-        <div class="seg" data-pref="size">
-          <button data-value="small">小</button>
-          <button data-value="medium">中</button>
-          <button data-value="large">大</button>
-        </div>
-
-        <details class="more" id="more">
+        <details id="more">
           <summary>以前的候选形象</summary>
           <div id="old-pets"></div>
         </details>
       </section>
 
       <!-- 行为 -->
-      <section class="page" id="page-behave">
+      <section role="tabpanel" id="page-behave" aria-labelledby="tab-behave" hidden>
         <h1>行为</h1>
         <div class="group">
-          <div class="row">
-            <div><b>走路速度</b><small>在屏幕底部溜达时走多快</small></div>
-            <div class="seg" data-pref="speed">
+          <label class="row">
+            <span><b>自己走来走去</b><small>关掉后它会待在原地</small></span>
+            <input type="checkbox" class="switch" data-pref="wander" />
+          </label>
+          <div class="row" data-needs="wander">
+            <b>走路速度</b>
+            <div class="seg" data-pref="speed" role="radiogroup" aria-label="走路速度">
               <button data-value="slow">慢</button>
               <button data-value="normal">正常</button>
               <button data-value="fast">快</button>
             </div>
           </div>
-          <label class="row">
-            <div><b>自己走来走去</b><small>关掉后它会待在原地</small></div>
-            <input type="checkbox" class="switch" data-pref="wander" />
-          </label>
-          <label class="row">
-            <div><b>待久了会睡觉</b><small>一阵子没人理它就会打瞌睡</small></div>
-            <input type="checkbox" class="switch" data-pref="sleepy" />
-          </label>
-          <label class="row">
-            <div><b>爬到窗口顶上坐着</b><small>会跳上打开的窗口边沿坐一会儿</small></div>
+          <label class="row" data-needs="wander">
+            <span><b>爬到窗口顶上坐着</b><small>会跳上打开的窗口边沿坐一会儿</small></span>
             <input type="checkbox" class="switch" data-pref="perch" />
+          </label>
+          <label class="row">
+            <span><b>待久了会睡觉</b><small>一阵子没人理它就会打瞌睡</small></span>
+            <input type="checkbox" class="switch" data-pref="sleepy" />
           </label>
         </div>
         <h2>怎么和它玩</h2>
-        <ul class="tips">
-          <li><b>点一下</b>摸摸头，它会开心地蹦一下</li>
-          <li><b>按住拖动</b>把它拎起来，松手会掉回地面</li>
-          <li><b>左键点托盘图标</b>打开这个窗口，右键是快捷菜单</li>
-        </ul>
+        <dl class="tips">
+          <dt>点一下</dt><dd>开心地蹦一下</dd>
+          <dt>双击</dt><dd>转个圈，或者挥挥手</dd>
+          <dt>鼠标停一会儿</dt><dd>它会害羞</dd>
+          <dt>按住拖动</dt><dd>拎起来，松手掉下去，也能放到窗口顶上</dd>
+          <dt>右键</dt><dd>喂食、摸头、哄它睡觉</dd>
+          <dt>左键点托盘图标</dt><dd>打开这个窗口</dd>
+        </dl>
       </section>
 
       <!-- 提醒 -->
-      <section class="page" id="page-remind">
+      <section role="tabpanel" id="page-remind" aria-labelledby="tab-remind" hidden>
         <h1>提醒</h1>
-        <div class="group">
+        <div class="example">
+          <div id="messenger"></div>
+          <span id="bubble"></span>
+        </div>
+        <div class="group" data-reminder="drink">
           <label class="row">
-            <div><b>喝水提醒</b><small>到点了它会提醒你喝口水</small></div>
+            <b>喝水提醒</b>
             <input type="checkbox" class="switch" data-pref="drink" />
           </label>
-          <div class="row sub" data-needs="drink">
-            <div><b>间隔</b><small>分钟</small></div>
-            <div class="seg" data-pref="drinkEvery">
-              <button data-value="20">20</button>
-              <button data-value="30">30</button>
-              <button data-value="45">45</button>
-              <button data-value="60">60</button>
+          <div class="row">
+            <div class="interval" data-needs="drink">
+              每隔
+              <div class="seg" data-pref="drinkEvery" role="radiogroup" aria-label="喝水间隔（分钟）">
+                <button data-value="20">20</button>
+                <button data-value="30">30</button>
+                <button data-value="45">45</button>
+                <button data-value="60">60</button>
+              </div>
+              分钟
             </div>
+            <button class="btn" aria-label="现在试一次喝水提醒">现在试一次</button>
           </div>
         </div>
-        <div class="group">
+        <div class="group" data-reminder="rest">
           <label class="row">
-            <div><b>休息眼睛提醒</b><small>提醒你看看远处，让眼睛歇一下</small></div>
+            <b>休息眼睛提醒</b>
             <input type="checkbox" class="switch" data-pref="rest" />
           </label>
-          <div class="row sub" data-needs="rest">
-            <div><b>间隔</b><small>分钟</small></div>
-            <div class="seg" data-pref="restEvery">
-              <button data-value="20">20</button>
-              <button data-value="30">30</button>
-              <button data-value="45">45</button>
-              <button data-value="60">60</button>
+          <div class="row">
+            <div class="interval" data-needs="rest">
+              每隔
+              <div class="seg" data-pref="restEvery" role="radiogroup" aria-label="休息眼睛间隔（分钟）">
+                <button data-value="20">20</button>
+                <button data-value="30">30</button>
+                <button data-value="45">45</button>
+                <button data-value="60">60</button>
+              </div>
+              分钟
             </div>
+            <button class="btn" aria-label="现在试一次休息眼睛提醒">现在试一次</button>
           </div>
         </div>
+        <p class="muted">离开电脑时不会打扰你。</p>
       </section>
 
       <!-- 通用 -->
-      <section class="page" id="page-general">
+      <section role="tabpanel" id="page-general" aria-labelledby="tab-general" hidden>
         <h1>通用</h1>
         <div class="group">
           <label class="row">
-            <div><b>显示桌宠</b><small>隐藏后还在托盘里，随时叫出来</small></div>
+            <span><b>显示桌宠</b><small>隐藏后还在托盘里，随时叫出来</small></span>
             <input type="checkbox" class="switch" id="visible" />
           </label>
           <label class="row">
-            <div><b>总在其他窗口上面</b><small>关掉后会被别的窗口挡住</small></div>
+            <span><b>总在其他窗口上面</b><small>关掉后会被别的窗口挡住</small></span>
             <input type="checkbox" class="switch" data-pref="onTop" />
           </label>
           <label class="row">
-            <div><b>开机自动启动</b><small>登录 Windows 后自动出现</small></div>
+            <span><b>开机自动启动</b><small>登录 Windows 后自动出现</small></span>
             <input type="checkbox" class="switch" id="autostart" />
           </label>
         </div>
@@ -141,14 +181,14 @@
             <button class="btn" id="recall">叫它回来</button>
           </div>
           <div class="row">
-            <div><b>恢复默认设置</b><small>形象、大小和行为都回到初始状态</small></div>
+            <div><b>恢复默认设置</b><small>形象、大小、行为和提醒都恢复默认</small></div>
             <button class="btn" id="reset">恢复默认</button>
           </div>
         </div>
       </section>
 
       <!-- 关于 -->
-      <section class="page" id="page-about">
+      <section role="tabpanel" id="page-about" aria-labelledby="tab-about" hidden>
         <div class="about">
           <img src="logo.png" alt="" />
           <h1>Pixkin</h1>
@@ -162,7 +202,7 @@
       </section>
     </main>
 
-    <div class="toast" id="toast"></div>
+    <div class="toast" id="toast" role="status"></div>
     <script type="module" src="settings.js"></script>
   </body>
 </html>

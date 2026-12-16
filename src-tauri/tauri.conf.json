@@ -25,6 +25,7 @@
       },
       {
         "label": "settings",
+        "create": false,
         "title": "Pixkin 设置",
         "url": "settings.html",
         "width": 720,
