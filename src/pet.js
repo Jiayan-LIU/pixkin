@@ -43,6 +43,7 @@ const prefs = {
   wander: localStorage.getItem("pixkin.wander") !== "0", // walks around on its own
   sleepy: localStorage.getItem("pixkin.sleepy") !== "0", // dozes off after a while
   onTop: localStorage.getItem("pixkin.onTop") !== "0", // stays above other windows
+  perch: localStorage.getItem("pixkin.perch") !== "0", // climbs onto other windows and sits there
 };
 function setPref(key, value) {
   if (!(key in prefs)) return;
@@ -51,6 +52,7 @@ function setPref(key, value) {
   if (key === "onTop" && appWindow) appWindow.setAlwaysOnTop(!!value);
   if (key === "wander" && !value && pet.state === "walk") setState("idle", rand(1500, 4000));
   if (key === "sleepy" && !value && pet.state === "sleep") setState("idle", rand(1500, 3000));
+  if (key === "perch" && !value && perch.on) dropOff();
 }
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -77,6 +79,7 @@ const VECTOR_POSES = {
   yawn: { eyes: "closed" },
   look: { eyes: "open" },
   drag: { eyes: "open" },
+  sit: { eyes: "open" },
 };
 function buildVector(pet) {
   const imgs = {};
@@ -147,7 +150,7 @@ async function fitWindow(cssW, cssH) {
   if (!look.started) return; // start() places the pet itself
   if (pet.state !== "drag" && pet.state !== "fall") {
     world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
-    world.y = world.groundY;
+    world.y = floorY();
     lastSentX = lastSentY = null;
     moveWindow();
   }
@@ -204,7 +207,8 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
 
 // Smooth motion for vector pets: breathing, bobbing, tilting and squash on top of the pose image.
 function drawVector(pose, flip, offsetY) {
-  const img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
+  let img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
+  if (!img.complete || !img.naturalWidth) img = look.cells.imgs.idle; // e.g. no <pet>_sit.png yet
   if (!img.complete || !img.naturalWidth) return;
   const dpr = window.devicePixelRatio || 1;
   const size = artSize();
@@ -243,6 +247,12 @@ function drawVector(pose, flip, offsetY) {
     case "look":
       sy = 1 + 0.02 * Math.sin(t / 450);
       rot = -0.04;
+      break;
+    case "sit":
+      // slow breathing; without a sitting picture, squat a little so it reads as sitting
+      sy = 1 + 0.02 * Math.sin(t / 700);
+      if (img === look.cells.imgs.idle) sy -= 0.08;
+      sx = 2 - sy;
       break;
   }
   if (look.pet.floats) {
@@ -300,6 +310,9 @@ const world = {
   minX: 0,
   maxX: 0,
   groundY: 0,
+  minY: 0,
+  w: 0,
+  h: 0,
   scale: 1,
 };
 
@@ -316,12 +329,103 @@ async function measureWorld(updatePosition = true) {
     world.y = pos.y;
   }
   world.scale = scale;
+  world.w = size.width;
+  world.h = size.height;
   if (monitor) {
     // workArea excludes the taskbar, so the pet stands on top of it.
     const area = monitor.workArea ?? { position: monitor.position, size: monitor.size };
     world.minX = area.position.x;
     world.maxX = area.position.x + area.size.width - size.width;
     world.groundY = area.position.y + area.size.height - size.height;
+    world.minY = area.position.y;
+  }
+}
+
+// ---------- window tops (perches) ----------
+// The Rust side lists other apps' windows, front-most first, in physical px.
+// The pet can land on a window's top edge, walk and sit there, and falls off
+// when that window moves, closes, gets minimised or covered.
+const perch = {
+  on: null, // the window we stand on: { id, left, top, right, bottom }
+  windows: [], // latest list from window_tops
+  skip: null, // id of the window we just fell off, so we don't land right back on it
+};
+const FOOT = 2; // css px between the feet and the bottom of our window (see drawVector)
+
+async function refreshWindows() {
+  if (!tauri || !prefs.perch) {
+    perch.windows = [];
+    return;
+  }
+  try {
+    perch.windows = await tauri.core.invoke("window_tops");
+  } catch {
+    perch.windows = [];
+  }
+}
+
+// Is the top edge of window #i visible at screen x (not hidden under a window in front of it)?
+function topVisible(i, x) {
+  const w = perch.windows[i];
+  for (let j = 0; j < i; j++) {
+    const o = perch.windows[j];
+    if (x >= o.left && x <= o.right && w.top + 2 >= o.top && w.top + 2 <= o.bottom) return false;
+  }
+  return true;
+}
+
+// Can the pet stand on this window at centre x? (inside the span, with room above it on screen)
+function canStand(i, x) {
+  const w = perch.windows[i];
+  const margin = world.w * 0.2;
+  if (x < w.left + margin || x > w.right - margin) return false;
+  if (x < world.minX || x > world.maxX + world.w) return false;
+  if (yOn(w) < world.minY) return false; // maximised / too close to the top of the screen
+  if (yOn(w) >= world.groundY - world.h * 0.25) return false; // practically on the floor already
+  return topVisible(i, x);
+}
+
+const yOn = (w) => w.top - world.h + Math.round(FOOT * world.scale);
+const floorY = () => (perch.on ? yOn(perch.on) : world.groundY);
+const centerX = () => world.x + world.w / 2;
+
+// While falling from feet at prevY to y: the highest window top crossed on the way down.
+function landingBetween(prevY, y) {
+  const x = centerX();
+  let best = null;
+  perch.windows.forEach((w, i) => {
+    const top = yOn(w);
+    if (w.id === perch.skip) return;
+    if (top >= prevY - 4 && top <= y && canStand(i, x) && (!best || top < yOn(best))) best = w;
+  });
+  return best;
+}
+
+// A window above us we could jump up onto.
+function jumpTarget() {
+  const x = centerX();
+  const options = perch.windows.filter((w, i) => yOn(w) < world.y - world.h * 0.5 && canStand(i, x));
+  return options.length ? options[Math.floor(Math.random() * options.length)] : null;
+}
+
+function dropOff() {
+  perch.skip = perch.on?.id ?? null;
+  perch.on = null;
+  pet.vy = 0;
+  if (pet.state !== "drag") setState("fall");
+}
+
+// Called every few hundred ms: follow the window we stand on.
+async function watchPerch() {
+  await refreshWindows();
+  if (!perch.on || pet.state === "drag" || pet.state === "fall") return;
+  const i = perch.windows.findIndex((w) => w.id === perch.on.id);
+  const w = perch.windows[i];
+  const moved =
+    !w || Math.abs(w.top - perch.on.top) > 1 || Math.abs(w.left - perch.on.left) > 1 || Math.abs(w.right - perch.on.right) > 1;
+  if (moved || !topVisible(i, centerX())) {
+    dropOff(); // window moved, closed, minimised or something covered it
+    floatText("!");
   }
 }
 
@@ -357,6 +461,14 @@ function setState(state, durationMs = 0) {
 
 function pickNext() {
   const roll = Math.random();
+  if (prefs.perch && prefs.wander && !perch.on && roll < 0.12) {
+    const target = jumpTarget();
+    if (target) return jumpTo(target);
+  }
+  if (perch.on && roll < 0.35) {
+    setState("sit", rand(6000, 15000));
+    return;
+  }
   if (prefs.sleepy && performance.now() - pet.idleSince > 20000 && roll < 0.5) {
     setState("sleep", rand(6000, 12000));
   } else if (prefs.wander && roll < 0.5) {
@@ -369,6 +481,14 @@ function pickNext() {
   } else {
     setState("idle", rand(1500, 4000));
   }
+}
+
+// Leap straight up, high enough to clear the window's top edge, then land on it.
+function jumpTo(target) {
+  const rise = world.y - yOn(target) + world.h * 0.15;
+  pet.vy = -Math.sqrt(2 * GRAVITY * world.scale * rise);
+  perch.on = null;
+  setState("fall");
 }
 
 function step() {
@@ -391,8 +511,24 @@ function step() {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
         pet.dir *= -1; // bump into the edge, turn around
       }
+      if (perch.on) {
+        const lo = perch.on.left - world.w * 0.3;
+        const hi = perch.on.right - world.w * 0.7;
+        if (world.x <= lo || world.x >= hi) {
+          if (Math.random() < 0.3) {
+            dropOff(); // hop off the edge
+            moveWindow();
+            break;
+          }
+          world.x = Math.max(lo, Math.min(hi, world.x));
+          pet.dir *= -1;
+          setState("sit", rand(4000, 9000)); // reached the edge: sit down and enjoy the view
+          moveWindow();
+          break;
+        }
+      }
       moveWindow();
-      if (now > pet.until) setState("idle", rand(1500, 4000));
+      if (now > pet.until) setState(perch.on ? "sit" : "idle", perch.on ? rand(5000, 12000) : rand(1500, 4000));
       break;
     }
     case "sleep": {
@@ -419,16 +555,32 @@ function step() {
       if (now > pet.until) setState("idle", rand(1000, 2500));
       break;
     }
+    case "sit": {
+      const blinking = pet.tick % 110 < 4;
+      draw({ pose: blinking ? "blink" : "sit", flip: pet.dir < 0 });
+      if (now > pet.until) pickNext();
+      break;
+    }
     case "drag": {
       draw({ pose: "drag", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
     }
     case "fall": {
-      draw({ pose: "drag", flip: pet.dir < 0 });
+      // also used for jumping up onto a window (starts with vy < 0)
+      draw({ pose: pet.vy < 0 ? "happy" : "drag", flip: pet.dir < 0 });
+      const prevY = world.y;
       pet.vy += GRAVITY * world.scale;
       world.y += pet.vy;
-      if (world.y >= world.groundY) {
+      const ledge = pet.vy > 0 ? landingBetween(prevY, world.y) : null;
+      if (ledge) {
+        perch.on = { ...ledge };
+        perch.skip = null;
+        world.y = yOn(ledge);
+        pet.vy = 0;
+        setState("sit", rand(5000, 12000)); // made it up there: sit down
+      } else if (world.y >= world.groundY) {
         world.y = world.groundY;
+        perch.skip = null;
         pet.vy = 0;
         setState("idle", rand(1000, 2000));
       }
@@ -455,6 +607,8 @@ canvas.addEventListener("mousemove", async (e) => {
   const dist = Math.hypot(e.screenX - press.x, e.screenY - press.y);
   if (dist < DRAG_THRESHOLD) return;
   press = null;
+  perch.on = null;
+  perch.skip = null;
   setState("drag");
   if (appWindow) await appWindow.startDragging();
 });
@@ -475,6 +629,7 @@ async function endDrag() {
   await measureWorld();
   lastSentX = lastSentY = null;
   pet.vy = 0;
+  await refreshWindows();
   setState(world.y < world.groundY - 2 ? "fall" : "idle", rand(1000, 2000));
 }
 
@@ -526,8 +681,9 @@ async function start() {
     setInterval(async () => {
       if (pet.state === "drag" || pet.state === "fall") return;
       await measureWorld(false);
-      if (Math.abs(world.y - world.groundY) > 2) setState("fall");
+      if (Math.abs(world.y - floorY()) > 2) dropOff();
     }, 5000);
+    setInterval(watchPerch, 300);
   }
   setState("idle", 1500);
   look.started = true;

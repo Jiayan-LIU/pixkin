@@ -3,6 +3,8 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, WindowEvent,
 };
+mod ledges;
+
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 fn toggle_pet(app: &AppHandle) {
@@ -76,7 +78,8 @@ pub fn run() {
             pet_visible,
             set_pet_visible,
             open_repo,
-            quit
+            quit,
+            ledges::window_tops
         ])
         .setup(|app| {
             let settings = MenuItem::with_id(app, "settings", "设置…  Settings", true, None::<&str>)?;
