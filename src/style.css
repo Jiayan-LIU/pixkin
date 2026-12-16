@@ -98,6 +98,7 @@ body {
 .float.zzz {
   color: #6F7A8C;
   animation-duration: 2s;
+  animation-timing-function: steps(20); /* far fewer repaints during long naps */
 }
 
 /* analogg reactions: a small paper badge that stays long enough to read */
