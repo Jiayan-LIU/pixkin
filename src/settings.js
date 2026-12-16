@@ -19,8 +19,8 @@ const GROUPS = [
   { title: "单色像素（analogg 原版）", pets: MONO_PETS.map((p) => ({ ...p, kind: "mono" })) },
 ];
 
-const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true };
-const BOOL_PREFS = new Set(["wander", "sleepy", "onTop"]);
+const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, perch: true, onTop: true };
+const BOOL_PREFS = new Set(["wander", "sleepy", "perch", "onTop"]);
 
 function get(key) {
   const raw = localStorage.getItem(`pixkin.${key}`);
