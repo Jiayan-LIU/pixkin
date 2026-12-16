@@ -1,7 +1,10 @@
+mod bridge;
+
+use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, State, WindowEvent,
 };
 mod ledges;
 
@@ -68,6 +71,63 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PetReport {
+    pet: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    style: String,
+    action: String,
+}
+
+// The frontend reports what the pet looks like and what it is doing; GET /v1/pet serves it.
+#[tauri::command]
+fn report_pet_state(bridge: State<'_, Arc<bridge::Bridge>>, state: PetReport) {
+    bridge.report(&state.pet, &state.name, &state.style, &state.action);
+}
+
+fn bridge_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|d| d.join("bridge.json"))
+}
+
+// Start the local HTTP bridge for analogg. Failure only disables the bridge, never the pet.
+fn start_bridge(app: &AppHandle) {
+    let handle = app.clone();
+    let b = Arc::new(bridge::Bridge::new(env!("CARGO_PKG_VERSION"), move |event| {
+        let _ = match event {
+            bridge::Event::Agents(a) => handle.emit_to(
+                "main",
+                "pixkin://agents",
+                serde_json::json!({
+                    "waiting": a.waiting, "error": a.error, "done": a.done, "idle": a.idle, "source": a.source
+                }),
+            ),
+            bridge::Event::Summon => handle.emit_to("main", "pixkin://summon", ()),
+        };
+    }));
+    app.manage(b.clone());
+    let (listener, port) = match bridge::bind() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("pixkin: bridge disabled, could not bind a port: {e}");
+            return;
+        }
+    };
+    if let Some(file) = bridge_file(app) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&file, bridge::discovery_json(port, std::process::id())) {
+            eprintln!("pixkin: could not write {}: {e}", file.display());
+        }
+    }
+    let _ = std::thread::Builder::new()
+        .name("pixkin-bridge".into())
+        .spawn(move || bridge::serve(listener, b));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -79,7 +139,8 @@ pub fn run() {
             set_pet_visible,
             open_repo,
             quit,
-            ledges::window_tops
+            ledges::window_tops,
+            report_pet_state
         ])
         .setup(|app| {
             let settings = MenuItem::with_id(app, "settings", "设置…  Settings", true, None::<&str>)?;
@@ -114,6 +175,8 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            start_bridge(app.handle());
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -125,6 +188,13 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Pixkin");
+        .build(tauri::generate_context!())
+        .expect("error while building Pixkin")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                if let Some(file) = bridge_file(app) {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+        });
 }
