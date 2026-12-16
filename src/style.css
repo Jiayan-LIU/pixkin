@@ -11,9 +11,52 @@ body {
 }
 
 #stage {
-  position: relative;
+  position: absolute;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
+}
+
+#bubble {
+  position: absolute;
+  box-sizing: border-box;
+  width: max-content;
+  padding: 8px 12px;
+  background: #FFFDF8;
+  color: #2B2622;
+  border: 2px solid;
+  border-radius: 14px;
+  font: 14px/20px "Microsoft YaHei UI", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  transform-origin: var(--tail) bottom;
+}
+
+#bubble::after {
+  content: "";
+  position: absolute;
+  left: var(--tail);
+  bottom: -7px;
+  width: 10px;
+  height: 10px;
+  background: #FFFDF8;
+  border: solid #2B2622;
+  border-width: 0 2px 2px 0;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #bubble.show {
+    animation: pop-in 160ms ease-out;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
 }
 
 #pet {
@@ -38,16 +81,43 @@ body {
 .float {
   position: absolute;
   left: 50%;
-  top: 30px;
-  font: bold 16px/1 "Courier New", monospace;
-  color: #ff5c8a;
-  text-shadow: 1px 1px 0 #2b1d3a;
+  transform-origin: center bottom;
+  white-space: nowrap;
+  font: bold 18px/1 "Microsoft YaHei UI", sans-serif;
+  color: #D9602B;
+  /* a cream outline reads on any wallpaper */
+  -webkit-text-stroke: 4px #FFFDF8;
+  paint-order: stroke fill;
   animation: float-up 1.2s ease-out forwards;
 }
 
+.float.wake {
+  font-size: 24px;
+}
+
 .float.zzz {
-  color: #9db7ff;
+  color: #6F7A8C;
   animation-duration: 2s;
+  animation-timing-function: steps(20); /* far fewer repaints during long naps */
+}
+
+/* analogg reactions: a small paper badge that stays long enough to read */
+.float.badge {
+  box-sizing: border-box;
+  min-width: 30px;
+  padding: 4px 8px;
+  text-align: center;
+  background: #FFFDF8;
+  border: 2px solid #2B2622;
+  border-radius: 14px;
+  -webkit-text-stroke: 0;
+  animation: badge 2.1s ease-out forwards;
+}
+
+@keyframes badge {
+  0% { opacity: 0; transform: translate(-50%, 0) scale(0.7); }
+  10%, 80% { opacity: 1; transform: translate(-50%, -4px); }
+  100% { opacity: 0; transform: translate(-50%, -8px); }
 }
 
 @keyframes float-up {
@@ -57,6 +127,6 @@ body {
   }
   to {
     opacity: 0;
-    transform: translate(-50%, -28px) scale(1.2);
+    transform: translate(-50%, calc(-1 * var(--rise))) scale(1.2);
   }
 }
