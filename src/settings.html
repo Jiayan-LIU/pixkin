@@ -14,6 +14,7 @@
       </div>
       <button class="tab on" data-page="pet"><span class="ico">🐧</span>宠物</button>
       <button class="tab" data-page="behave"><span class="ico">🐾</span>行为</button>
+      <button class="tab" data-page="remind"><span class="ico">⏰</span>提醒</button>
       <button class="tab" data-page="general"><span class="ico">⚙</span>通用</button>
       <button class="tab" data-page="about"><span class="ico">ⓘ</span>关于</button>
       <div class="side-foot">改动会立刻生效<br />并自动保存</div>
@@ -80,6 +81,41 @@
           <li><b>按住拖动</b>把它拎起来，松手会掉回地面</li>
           <li><b>左键点托盘图标</b>打开这个窗口，右键是快捷菜单</li>
         </ul>
+      </section>
+
+      <!-- 提醒 -->
+      <section class="page" id="page-remind">
+        <h1>提醒</h1>
+        <div class="group">
+          <label class="row">
+            <div><b>喝水提醒</b><small>到点了它会提醒你喝口水</small></div>
+            <input type="checkbox" class="switch" data-pref="drink" />
+          </label>
+          <div class="row sub" data-needs="drink">
+            <div><b>间隔</b><small>分钟</small></div>
+            <div class="seg" data-pref="drinkEvery">
+              <button data-value="20">20</button>
+              <button data-value="30">30</button>
+              <button data-value="45">45</button>
+              <button data-value="60">60</button>
+            </div>
+          </div>
+        </div>
+        <div class="group">
+          <label class="row">
+            <div><b>休息眼睛提醒</b><small>提醒你看看远处，让眼睛歇一下</small></div>
+            <input type="checkbox" class="switch" data-pref="rest" />
+          </label>
+          <div class="row sub" data-needs="rest">
+            <div><b>间隔</b><small>分钟</small></div>
+            <div class="seg" data-pref="restEvery">
+              <button data-value="20">20</button>
+              <button data-value="30">30</button>
+              <button data-value="45">45</button>
+              <button data-value="60">60</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- 通用 -->

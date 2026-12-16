@@ -209,6 +209,8 @@ details.more summary:hover { color: var(--ink); }
 }
 .row + .row { border-top: 1px solid var(--line); }
 label.row { cursor: pointer; }
+.row.sub { min-height: 48px; padding-top: 8px; padding-bottom: 8px; }
+.row.off { opacity: 0.45; pointer-events: none; }
 .row b { display: block; font-weight: 600; }
 .row small { display: block; color: var(--muted); font-size: 12px; }
 

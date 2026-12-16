@@ -29,8 +29,9 @@ const SIZE_PX = {
 };
 const sizePx = (pet, size) => (SIZE_PX[pet.kind] ?? SIZE_PX.pixel)[size];
 
-const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true, perch: true };
-const BOOL_PREFS = new Set(["wander", "sleepy", "onTop", "perch"]);
+const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true, perch: true,
+  drink: true, drinkEvery: "45", rest: true, restEvery: "20" };
+const BOOL_PREFS = new Set(["wander", "sleepy", "onTop", "perch", "drink", "rest"]);
 
 function get(key) {
   const raw = localStorage.getItem(`pixkin.${key}`);
@@ -164,15 +165,27 @@ function choosePet(id) {
 
 // ---------- live preview ----------
 // Shows the chosen pet at its real on-screen size, with the same poses it uses on the desktop.
-const POSE_CHIPS = [
-  ["idle", "待着"],
-  ["walk", "走路"],
-  ["happy", "开心"],
-  ["look", "张望"],
-  ["yawn", "打哈欠"],
-  ["sleep", "睡觉"],
-  ["drag", "被拎起来"],
-];
+const POSE_LABELS = {
+  idle: "待着",
+  walk: "走路",
+  happy: "开心",
+  look: "张望",
+  yawn: "打哈欠",
+  sleep: "睡觉",
+  drag: "被拎起来",
+  sit: "坐着",
+  wave: "挥手",
+  shy: "害羞",
+  eat: "吃东西",
+  pat: "被摸头",
+  startled: "吓一跳",
+  worried: "担心",
+};
+// walk0/walk1 show up as one "walk" chip; blink is part of idle
+const posesOf = (pet) =>
+  ["idle", ...new Set(Object.keys(pet.poses ?? {}).map((p) => (p.startsWith("walk") ? "walk" : p)))].filter(
+    (p) => POSE_LABELS[p] && p !== "blink",
+  );
 
 const preview = {
   pet: null,
@@ -206,6 +219,7 @@ const preview = {
     this.img.hidden = !painted;
     this.canvas.hidden = painted;
     if (!painted) drawThumb(this.canvas, pet);
+    else buildChips(pet);
     $("poses").hidden = !painted;
     this.resize();
     this.play(painted ? this.pose : "idle");
@@ -269,12 +283,15 @@ function hearts() {
   setTimeout(() => el.remove(), 1200);
 }
 
-function buildPreview() {
+function buildChips(pet) {
   const box = $("poses");
-  for (const [pose, label] of POSE_CHIPS) {
+  box.textContent = "";
+  const poses = posesOf(pet);
+  if (!poses.includes(preview.pose)) preview.pose = "idle";
+  for (const pose of poses) {
     const chip = document.createElement("button");
-    chip.className = "chip" + (pose === "idle" ? " on" : "");
-    chip.textContent = label;
+    chip.className = "chip" + (pose === preview.pose ? " on" : "");
+    chip.textContent = POSE_LABELS[pose];
     chip.addEventListener("click", () => {
       preview.pose = pose;
       box.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", c === chip));
@@ -282,6 +299,13 @@ function buildPreview() {
     });
     box.append(chip);
   }
+}
+
+function buildPreview() {
+  // a pose picture that is not drawn yet falls back to the idle one
+  preview.img.addEventListener("error", () => {
+    if (preview.pet?.src && !preview.img.src.endsWith(preview.pet.src)) preview.img.src = preview.pet.src;
+  });
   // pat on the head
   $("stage").addEventListener("click", () => preview.pet.kind === "painted" ? preview.play("happy") : hearts());
   // preload every pose so switching never flickers
@@ -302,7 +326,10 @@ function bindControls() {
     });
   });
   document.querySelectorAll("input.switch[data-pref]").forEach((input) => {
-    input.addEventListener("change", () => set(input.dataset.pref, input.checked));
+    input.addEventListener("change", () => {
+      set(input.dataset.pref, input.checked);
+      syncNeeds();
+    });
   });
   syncControls();
 
@@ -349,7 +376,12 @@ function markSeg(seg, value) {
   seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === value));
 }
 
+function syncNeeds() {
+  document.querySelectorAll("[data-needs]").forEach((row) => row.classList.toggle("off", !get(row.dataset.needs)));
+}
+
 function syncControls() {
+  syncNeeds();
   document.querySelectorAll(".seg[data-pref]").forEach((seg) => markSeg(seg, get(seg.dataset.pref)));
   document.querySelectorAll("input.switch[data-pref]").forEach((input) => (input.checked = get(input.dataset.pref)));
 }
