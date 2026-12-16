@@ -7,56 +7,162 @@
     <link rel="stylesheet" href="settings.css" />
   </head>
   <body>
-    <header>
-      <img src="icon.png" alt="" class="logo" />
-      <div>
-        <h1>Pixkin 设置</h1>
-        <p class="sub">改动立刻生效，会自动保存</p>
+    <nav class="side">
+      <div class="brand">
+        <img src="logo.png" alt="" />
+        <span>Pixkin</span>
       </div>
-    </header>
+      <button class="tab on" data-page="pet"><span class="ico">🐧</span>宠物</button>
+      <button class="tab" data-page="behave"><span class="ico">🐾</span>行为</button>
+      <button class="tab" data-page="remind"><span class="ico">⏰</span>提醒</button>
+      <button class="tab" data-page="general"><span class="ico">⚙</span>通用</button>
+      <button class="tab" data-page="about"><span class="ico">ⓘ</span>关于</button>
+      <div class="side-foot">改动会立刻生效<br />并自动保存</div>
+    </nav>
 
     <main>
-      <section>
-        <h2>形象</h2>
-        <div id="pets"></div>
-      </section>
+      <!-- 宠物 -->
+      <section class="page on" id="page-pet">
+        <div class="stage" id="stage" title="点一下摸摸它">
+          <div class="ground"></div>
+          <div class="pet-wrap" id="pet-wrap">
+            <img id="preview" alt="" draggable="false" />
+            <canvas id="preview-canvas" hidden></canvas>
+          </div>
+          <div id="stage-fx"></div>
+          <div class="stage-label"><b id="pet-name">企鹅</b><span id="size-hint">实际大小</span></div>
+        </div>
+        <div class="poses" id="poses"></div>
 
-      <section>
+        <h2>选一只</h2>
+        <div class="cards" id="main-pets"></div>
+
         <h2>大小</h2>
         <div class="seg" data-pref="size">
           <button data-value="small">小</button>
           <button data-value="medium">中</button>
           <button data-value="large">大</button>
         </div>
+
+        <details class="more" id="more">
+          <summary>以前的候选形象</summary>
+          <div id="old-pets"></div>
+        </details>
       </section>
 
-      <section>
-        <h2>活动</h2>
-        <div class="row">
-          <span>走路速度</span>
-          <div class="seg" data-pref="speed">
-            <button data-value="slow">慢</button>
-            <button data-value="normal">正常</button>
-            <button data-value="fast">快</button>
+      <!-- 行为 -->
+      <section class="page" id="page-behave">
+        <h1>行为</h1>
+        <div class="group">
+          <div class="row">
+            <div><b>走路速度</b><small>在屏幕底部溜达时走多快</small></div>
+            <div class="seg" data-pref="speed">
+              <button data-value="slow">慢</button>
+              <button data-value="normal">正常</button>
+              <button data-value="fast">快</button>
+            </div>
+          </div>
+          <label class="row">
+            <div><b>自己走来走去</b><small>关掉后它会待在原地</small></div>
+            <input type="checkbox" class="switch" data-pref="wander" />
+          </label>
+          <label class="row">
+            <div><b>待久了会睡觉</b><small>一阵子没人理它就会打瞌睡</small></div>
+            <input type="checkbox" class="switch" data-pref="sleepy" />
+          </label>
+          <label class="row">
+            <div><b>爬到窗口顶上坐着</b><small>会跳上打开的窗口边沿坐一会儿</small></div>
+            <input type="checkbox" class="switch" data-pref="perch" />
+          </label>
+        </div>
+        <h2>怎么和它玩</h2>
+        <ul class="tips">
+          <li><b>点一下</b>摸摸头，它会开心地蹦一下</li>
+          <li><b>按住拖动</b>把它拎起来，松手会掉回地面</li>
+          <li><b>左键点托盘图标</b>打开这个窗口，右键是快捷菜单</li>
+        </ul>
+      </section>
+
+      <!-- 提醒 -->
+      <section class="page" id="page-remind">
+        <h1>提醒</h1>
+        <div class="group">
+          <label class="row">
+            <div><b>喝水提醒</b><small>到点了它会提醒你喝口水</small></div>
+            <input type="checkbox" class="switch" data-pref="drink" />
+          </label>
+          <div class="row sub" data-needs="drink">
+            <div><b>间隔</b><small>分钟</small></div>
+            <div class="seg" data-pref="drinkEvery">
+              <button data-value="20">20</button>
+              <button data-value="30">30</button>
+              <button data-value="45">45</button>
+              <button data-value="60">60</button>
+            </div>
           </div>
         </div>
-        <label class="row"><span>自己走来走去</span><input type="checkbox" class="switch" data-pref="wander" /></label>
-        <label class="row"><span>待久了会睡觉</span><input type="checkbox" class="switch" data-pref="sleepy" /></label>
+        <div class="group">
+          <label class="row">
+            <div><b>休息眼睛提醒</b><small>提醒你看看远处，让眼睛歇一下</small></div>
+            <input type="checkbox" class="switch" data-pref="rest" />
+          </label>
+          <div class="row sub" data-needs="rest">
+            <div><b>间隔</b><small>分钟</small></div>
+            <div class="seg" data-pref="restEvery">
+              <button data-value="20">20</button>
+              <button data-value="30">30</button>
+              <button data-value="45">45</button>
+              <button data-value="60">60</button>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section>
-        <h2>显示</h2>
-        <label class="row"><span>显示桌宠</span><input type="checkbox" class="switch" id="visible" /></label>
-        <label class="row"><span>总在其他窗口上面</span><input type="checkbox" class="switch" data-pref="onTop" /></label>
-        <label class="row"><span>开机自动启动</span><input type="checkbox" class="switch" id="autostart" /></label>
+      <!-- 通用 -->
+      <section class="page" id="page-general">
+        <h1>通用</h1>
+        <div class="group">
+          <label class="row">
+            <div><b>显示桌宠</b><small>隐藏后还在托盘里，随时叫出来</small></div>
+            <input type="checkbox" class="switch" id="visible" />
+          </label>
+          <label class="row">
+            <div><b>总在其他窗口上面</b><small>关掉后会被别的窗口挡住</small></div>
+            <input type="checkbox" class="switch" data-pref="onTop" />
+          </label>
+          <label class="row">
+            <div><b>开机自动启动</b><small>登录 Windows 后自动出现</small></div>
+            <input type="checkbox" class="switch" id="autostart" />
+          </label>
+        </div>
+        <div class="group">
+          <div class="row">
+            <div><b>找不到它了？</b><small>把它叫回屏幕底部中间</small></div>
+            <button class="btn" id="recall">叫它回来</button>
+          </div>
+          <div class="row">
+            <div><b>恢复默认设置</b><small>形象、大小和行为都回到初始状态</small></div>
+            <button class="btn" id="reset">恢复默认</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 关于 -->
+      <section class="page" id="page-about">
+        <div class="about">
+          <img src="logo.png" alt="" />
+          <h1>Pixkin</h1>
+          <p id="version">桌面宠物</p>
+          <p class="muted">一只住在任务栏上的小家伙。开源，MIT 许可。</p>
+          <div class="about-btns">
+            <button class="btn" id="repo">GitHub 项目页</button>
+            <button class="btn danger" id="quit">退出 Pixkin</button>
+          </div>
+        </div>
       </section>
     </main>
 
-    <footer>
-      <span id="version">Pixkin</span>
-      <button id="quit" class="ghost">退出 Pixkin</button>
-    </footer>
-
+    <div class="toast" id="toast"></div>
     <script type="module" src="settings.js"></script>
   </body>
 </html>

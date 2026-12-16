@@ -47,3 +47,42 @@ export function placeWindow(area, size, baseWidth, centre, feet, expanded) {
   const anchorX = expanded ? cx - x : size.width / 2;
   return { x, y, minX, maxX, groundY, anchorX, height: size.height };
 }
+
+// Physical feet position. The artwork ends just above the window bottom.
+export const FOOT = 2; // CSS px
+export const yOn = (w, scale) => w.top + Math.round(FOOT * scale);
+
+// Windows are front to back. Check just inside the top edge.
+export function topVisible(windows, i, x) {
+  const edge = windows[i];
+  if (x < edge.left || x > edge.right) return false;
+  const y = edge.top + 2;
+  for (let j = 0; j < i; j++) {
+    const w = windows[j];
+    if (x >= w.left && x <= w.right && y >= w.top && y <= w.bottom) return false;
+  }
+  return true;
+}
+
+export function canStand(world, windows, i) {
+  const w = windows[i];
+  const x = world.x + world.anchorX;
+  const margin = world.base * 0.2;
+  if (x < w.left + margin || x > w.right - margin) return false;
+  if (x < world.minX || x > world.area.position.x + world.area.size.width) return false;
+  const feet = yOn(w, world.scale);
+  if (feet < world.minY + world.baseHeight) return false;
+  if (feet >= world.groundY + world.height - world.baseHeight * 0.25) return false;
+  return topVisible(windows, i, x);
+}
+
+// Highest visible ledge crossed by the feet, even on a fast fall.
+export function landingBetween(world, perch, from, to) {
+  let best = null;
+  perch.windows.forEach((w, i) => {
+    const feet = yOn(w, world.scale);
+    if (w.id === perch.skip || feet < from || feet > to) return;
+    if ((!best || w.top < best.top) && canStand(world, perch.windows, i)) best = w;
+  });
+  return best;
+}

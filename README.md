@@ -29,6 +29,10 @@ Pixkin 是一个开源的像素风桌面宠物，用 [Tauri](https://tauri.app)�
 - 💧 定时提醒你喝水、让眼睛休息一下
 - 🧭 托盘图标：显示 / 隐藏、退出
 
+### 与 analogg 联动
+
+Pixkin 在本机 `127.0.0.1` 开了一个小接口：analogg 可以告诉宠物有几个 agent 对话在等你 / 出错 / 完成，宠物会挥手、担心或开心；analogg 也能读到宠物当前的样子和动作。两边互不依赖。协议见 [docs/analogg-bridge.md](docs/analogg-bridge.md)，调试可用 `node scripts/fake-analogg.mjs demo`。
+
 ### 下载
 
 在 [Releases](../../releases) 页面下载 Windows 安装包（`.exe` 或 `.msi`）。

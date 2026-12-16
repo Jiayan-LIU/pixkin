@@ -1,11 +1,15 @@
 // Pixkin — the pet's brain.
 // The pet walks by moving its transparent OS window.
 
-import { canStart, clamp, isAway, minutes, nextDue, placeWindow, REMINDERS, windowSize } from "./pet-logic.js";
+import {
+  canStand, canStart, clamp, FOOT, isAway, landingBetween, minutes, nextDue,
+  placeWindow, REMINDERS, topVisible, windowSize, yOn,
+} from "./pet-logic.js";
 import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
 import { VECTOR_PETS } from "./vector-pets.js";
 import { PAINTED_PETS } from "./painted-pets.js";
+import { initAnalogg } from "./analogg.js";
 
 // Order: painted (current desktop style) → vector → HD pixel samples → analogg mono candidates.
 // Which way each drawing looks, so the pet always faces where it is going.
@@ -50,6 +54,7 @@ const prefs = {
   wander: localStorage.getItem("pixkin.wander") !== "0", // walks around on its own
   sleepy: localStorage.getItem("pixkin.sleepy") !== "0", // dozes off after a while
   onTop: localStorage.getItem("pixkin.onTop") !== "0", // stays above other windows
+  perch: localStorage.getItem("pixkin.perch") !== "0", // climbs onto other windows and sits there
 };
 function setPref(key, value) {
   if (typeof key !== "string" || !Object.hasOwn(prefs, key)) return;
@@ -57,6 +62,7 @@ function setPref(key, value) {
   if (typeof prefs[key] !== typeof value || prefs[key] === value) return;
   if (key === "speed" && !Object.hasOwn(WALK_SPEEDS, value)) return;
   prefs[key] = value;
+  perch.version++;
   localStorage.setItem("pixkin." + key, typeof value === "boolean" ? (value ? "1" : "0") : value);
   const timer = key.replace(/Every$/, "");
   if (timer in REMINDERS) {
@@ -66,6 +72,10 @@ function setPref(key, value) {
   if (key === "onTop" && appWindow) appWindow.setAlwaysOnTop(value);
   if (key === "wander" && !value && pet.state === "walk") relax();
   if (key === "sleepy" && !value && pet.state === "sleep") relax();
+  if (key === "perch" && !value) {
+    perch.windows = [];
+    if (perch.on) dropOff([]);
+  }
 }
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -94,13 +104,11 @@ const VECTOR_POSES = {
   yawn: { eyes: "closed" },
   look: { eyes: "open" },
   drag: { eyes: "open" },
-  wave: { eyes: "open" },
-  shy: { eyes: "open" },
-  eat: { eyes: "open" },
-  pat: { eyes: "closed" },
-  startled: { eyes: "open" },
-  sit: { eyes: "open" },
-  worried: { eyes: "open" },
+  wave: { eyes: "happy" },
+};
+const POSE_FALLBACK = {
+  side: "idle", sit: "idle", worried: "drag",
+  wave: "happy", shy: "happy", eat: "happy", pat: "happy", startled: "happy",
 };
 function buildVector(pet) {
   const imgs = {};
@@ -128,7 +136,6 @@ function buildCells(pet) {
     return {
       hd: true, n: f.idle.length, idle: f.idle, blink: f.blink, sleep: f.sleep,
       happy: f.happy, walk0: f.walk[0], walk1: f.walk[1],
-      wave: f.happy, shy: f.happy, eat: f.happy, pat: f.blink, startled: f.happy,
     };
   }
   const n = pet.rows.length;
@@ -253,7 +260,7 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
     ctx.setTransform(1 - squeeze, 0, 0, 1 - hop, canvas.width * squeeze / 2, canvas.height * look.pet.top * hop);
   }
   if (look.cells.hd) {
-    const rows = look.cells[pose] ?? look.cells.idle;
+    const rows = look.cells[pose] ?? look.cells[POSE_FALLBACK[pose]] ?? look.cells.idle;
     return drawHd(rows, { flip, offsetY, pose });
   }
   const eyes = pose === "blink" || pose === "sleep" || pose === "yawn" || pose === "pat" ? "closed" : "open";
@@ -283,8 +290,7 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
 // Smooth motion for vector pets: breathing, bobbing, tilting and squash on top of the pose image.
 function drawVector(pose, flip, offsetY) {
   const { imgs } = look.cells;
-  const fallback = pose === "side" ? imgs.idle : imgs.happy;
-  const img = [imgs[pose], fallback, imgs.idle].find((i) => i?.complete && i.naturalWidth);
+  const img = [imgs[pose], imgs[POSE_FALLBACK[pose]], imgs.idle].find((i) => i?.complete && i.naturalWidth);
   if (!img) return;
   const dpr = window.devicePixelRatio || 1;
   const size = artSize();
@@ -343,6 +349,15 @@ function drawVector(pose, flip, offsetY) {
       sy = 1 + 0.02 * Math.sin(t / 450);
       rot = -0.04;
       break;
+    case "sit":
+      sy = 1 + 0.02 * Math.sin(t / 700);
+      if (img === imgs.idle) sy -= 0.08; // squat without sitting art
+      sx = 2 - sy;
+      break;
+    case "worried": // quick small shake
+      rot = Math.sin(t / 40) * 0.05;
+      sx = 1 - 0.02 * Math.abs(Math.sin(t / 80));
+      break;
   }
   if (look.pet.floats) {
     dy -= floatLift(t) * size;
@@ -353,7 +368,7 @@ function drawVector(pose, flip, offsetY) {
   const w = canvas.width / dpr, h = canvas.height / dpr;
   // Derive the body centre from the feet, including the swimmer's normal tilt.
   let cx = w / 2 + Math.sin(rot) * size * sy / 2 + 3 * rub(pose);
-  let cy = h - 2 + dy - Math.cos(rot) * size * sy / 2;
+  let cy = h - FOOT + dy - Math.cos(rot) * size * sy / 2;
   if (pet.state === "spin") {
     const k = clamp((t - pet.since) / 800, 0, 1);
     const blend = Math.sin(Math.min(k, 1 - k, 0.125) * 4 * Math.PI);
@@ -407,7 +422,7 @@ function headHeight(peak = false) {
   const { pet, cells } = look;
   if (cells.vector) {
     const lift = pet.floats ? (peak ? 0.11 : floatLift(performance.now())) : 0;
-    return 2 + artSize() * (1 - pet.top + lift);
+    return FOOT + artSize() * (1 - pet.top + lift);
   }
   const scale = SIZES[look.size];
   const line = Math.round(scale);
@@ -437,7 +452,8 @@ const { PhysicalPosition } = tauri ? tauri.dpi : {};
 
 // ---------- world (physical screen pixels) ----------
 const world = {
-  x: 0, y: 0, minX: 0, maxX: 0, groundY: 0, scale: 1,
+  x: 0, y: 0, minX: 0, maxX: 0, minY: 0, groundY: 0, scale: 1,
+  base: 0, baseHeight: 0, // stage without the reminder
   anchorX: 0, height: 0, // stage centre and feet relative to the OS window
 };
 
@@ -486,7 +502,7 @@ async function measureWorld() {
 }
 
 // Keep an ordinary pet-sized stage inside the expanded reminder window.
-async function fitWindow(measured) {
+async function fitWindow(measured, centered = false) {
   const screen = appWindow ? measured ?? await measureWorld() : null;
   if (look.cells.vector && screen && world.scale !== screen.scale) sizeCanvas();
   const baseW = look.canvasSize + 24;
@@ -498,20 +514,24 @@ async function fitWindow(measured) {
   let anchor = window.innerWidth / 2;
   const dpi = screen?.scale ?? 1;
   const { base, ...target } = windowSize(baseW, baseH, width, height, dpi);
+  const baseHeight = Math.round(baseH * dpi);
   stage.style.width = `${base / dpi}px`;
-  stage.style.height = `${Math.round(baseH * dpi) / dpi}px`;
+  stage.style.height = `${baseHeight / dpi}px`;
   if (screen) {
     const { pos, size, area, scale } = screen;
     if (!area) return;
     const floor = area.position.y + area.size.height;
     // Native dragging can resize the window when crossing a DPI boundary.
     const anchorX = world.expanded ? world.anchorX : size.width / 2;
-    const centre = world.height ? pos.x + anchorX : area.position.x + area.size.width * rand(0.25, 0.75);
-    const feet = world.height ? pos.y + size.height : floor;
+    const centre = centered ? area.position.x + area.size.width / 2 :
+      world.height ? pos.x + anchorX : area.position.x + area.size.width * rand(0.25, 0.75);
+    const support = perch.on ? yOn(perch.on, scale) : floor;
+    const feet = centered || !world.height || perch.on ? support : pos.y + size.height;
     const at = placeWindow(area, target, base, centre, feet, expanded);
-    if (!expanded && pet.mode !== "motion" && at.y < at.groundY) {
-      if (pet.mode === "life" && at.y < at.groundY - 2) setState("fall", Infinity, "motion");
-      else at.y = at.groundY;
+    const floorY = Math.min(at.groundY, support - target.height);
+    if (!expanded && pet.mode !== "motion" && at.y < floorY) {
+      if (pet.mode === "life" && at.y < floorY - 2) dropOff();
+      else at.y = floorY;
     }
     anchor = at.anchorX / scale;
     if (expanded) {
@@ -522,7 +542,7 @@ async function fitWindow(measured) {
     if (size.width !== target.width || size.height !== target.height || pos.x !== at.x || pos.y !== at.y) {
       await tauri.core.invoke("set_pet_bounds", { x: at.x, y: at.y, ...target });
     }
-    Object.assign(world, at, { scale, area, expanded });
+    Object.assign(world, at, { scale, area, expanded, base, baseHeight, minY: area.position.y });
     lastSentX = at.x;
     lastSentY = at.y;
   }
@@ -546,6 +566,76 @@ function checkMonitor() {
   });
 }
 
+// ---------- window tops (perches) ----------
+const perch = {
+  on: null, skip: null, // skip the window we just stepped off
+  windows: [], // snapshot for the current fall
+  busy: false, version: 0,
+};
+
+// Discard results across state, preference or layout changes. Retry on the next tick.
+async function refreshWindows(use) {
+  if (perch.busy || hidden || document.hidden || resizing) return;
+  if (!tauri || !prefs.perch) return use([]);
+  const version = perch.version;
+  const before = layout;
+  perch.busy = true;
+  let windows = null;
+  try {
+    windows = await tauri.core.invoke("window_tops");
+  } catch {
+    // A failed poll doesn't mean the window closed.
+  } finally {
+    perch.busy = false;
+  }
+  if (version !== perch.version || before !== layout || hidden || document.hidden || resizing || !prefs.perch) return;
+  use(windows);
+}
+
+function dropOff(windows = null) {
+  perch.skip = perch.on?.id ?? null;
+  perch.on = null;
+  perch.windows = windows;
+  pet.vy = 0;
+  setState("fall", Infinity, "motion");
+}
+
+function watchPerch() {
+  if (!perch.on || !prefs.perch || pet.mode === "motion") return;
+  refreshWindows((windows) => {
+    if (!windows) return;
+    const on = perch.on;
+    const i = windows.findIndex((w) => w.id === on.id);
+    const w = windows[i];
+    const moved = !w || Math.abs(w.top - on.top) > 1 ||
+      Math.abs(w.left - on.left) > 1 || Math.abs(w.right - on.right) > 1;
+    if (moved || !topVisible(windows, i, world.x + world.anchorX)) {
+      dropOff(windows);
+      floatText("!");
+    }
+  });
+}
+
+function jumpTarget(windows) {
+  const limit = world.y + world.height - world.baseHeight * 0.5;
+  const options = windows.filter((w, i) => yOn(w, world.scale) < limit && canStand(world, windows, i));
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+function jumpTo(target, windows) {
+  const rise = world.y + world.height - yOn(target, world.scale) + world.baseHeight * 0.15;
+  dropOff(windows);
+  pet.vy = -Math.sqrt(2 * GRAVITY * world.scale * rise);
+}
+
+function land(ledge) {
+  perch.on = ledge;
+  perch.skip = null;
+  world.y = ledge ? yOn(ledge, world.scale) - world.height : world.groundY;
+  pet.vy = 0;
+  relax();
+}
+
 // ---------- state machine ----------
 let sleepDir = 0;
 const pet = {
@@ -558,6 +648,7 @@ const rand = (min, max) => min + Math.random() * (max - min);
 
 function setState(state, durationMs = 0, mode = "life") {
   if (!canStart(pet.mode, mode)) return false;
+  perch.version++;
   sleepDir = 0;
   if (pet.mode === "reminder" && mode !== "reminder") dismissReminder();
   if (state !== "look") following = false;
@@ -572,11 +663,30 @@ function setState(state, durationMs = 0, mode = "life") {
 function relax() {
   pet.mode = "life";
   if (pet.state !== "look" && pet.state !== "yawn") pet.idleSince = performance.now();
-  setState("idle", rand(1500, 3000));
+  if (perch.on) setState("sit", rand(5000, 12000));
+  else setState("idle", rand(1500, 3000));
 }
 
 function pickNext() {
+  if (perch.busy && !perch.on) return;
   const roll = Math.random();
+  if (prefs.perch && prefs.wander && !perch.on && !press && roll < 0.12) {
+    refreshWindows((windows) => {
+      if (press) return;
+      const target = windows && jumpTarget(windows);
+      if (target) jumpTo(target, windows);
+      else chooseActivity(roll);
+    });
+    return;
+  }
+  chooseActivity(roll);
+}
+
+function chooseActivity(roll) {
+  if (perch.on && roll < 0.35) {
+    setState("sit", rand(6000, 15000));
+    return;
+  }
   if (prefs.sleepy && performance.now() - pet.idleSince > 20000 && roll < 0.5) {
     setState("sleep", rand(6000, 12000));
   } else if (prefs.wander && roll < 0.5) {
@@ -586,6 +696,8 @@ function pickNext() {
     setState("look", rand(1800, 3200)); // glance around
   } else if (roll < 0.7 || (performance.now() - pet.idleSince > 12000 && roll < 0.8)) {
     setState("yawn", 2400);
+  } else if (perch.on) {
+    setState("sit", rand(5000, 12000));
   } else {
     setState("idle", rand(1500, 4000));
   }
@@ -615,6 +727,11 @@ function step() {
       if (now > pet.until) pickNext();
       break;
     }
+    case "sit": {
+      draw({ pose: pet.tick % 110 < 4 ? "blink" : "sit", flip: pet.dir < 0 });
+      if (now > pet.until) pickNext();
+      break;
+    }
     case "walk": {
       if (now >= pet.until) {
         relax();
@@ -627,6 +744,18 @@ function step() {
       if (world.x <= world.minX || world.x >= world.maxX) {
         world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
         pet.dir *= -1; // bump into the edge, turn around
+      }
+      if (perch.on) {
+        const lo = perch.on.left + world.base * 0.2 - world.anchorX;
+        const hi = perch.on.right - world.base * 0.2 - world.anchorX;
+        if (world.x <= lo || world.x >= hi) {
+          if (Math.random() < 0.3) dropOff();
+          else {
+            world.x = clamp(world.x, lo, hi);
+            pet.dir *= -1;
+            setState("sit", rand(4000, 9000));
+          }
+        }
       }
       moveWindow();
       break;
@@ -663,20 +792,27 @@ function step() {
       draw({ pose: pet.state, flip: pet.dir < 0 });
       if (now > pet.until) relax();
       break;
+    case "worried":
+      draw({ pose: "worried", flip: pet.dir < 0, offsetY: pet.tick % 4 < 2 ? -1 : 0 });
+      if (now > pet.until) relax();
+      break;
     case "drag": {
       draw({ pose: "drag", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
+      if (endingDrag) refreshWindows(finishDrag);
       break;
     }
     case "fall": {
-      draw({ pose: "drag", flip: pet.dir < 0 });
+      draw({ pose: pet.vy < 0 ? "happy" : "drag", flip: pet.dir < 0 });
       if (press) break;
+      if (!perch.windows) {
+        refreshWindows((windows) => { perch.windows = windows ?? []; });
+        break;
+      }
+      const feet = world.y + world.height;
       pet.vy += GRAVITY * world.scale;
       world.y += pet.vy;
-      if (world.y >= world.groundY) {
-        world.y = world.groundY;
-        pet.vy = 0;
-        relax();
-      }
+      const ledge = pet.vy > 0 ? landingBetween(world, perch, feet, world.y + world.height) : null;
+      if (ledge || world.y >= world.groundY) land(ledge);
       moveWindow();
       break;
     }
@@ -738,6 +874,7 @@ function showReminder(key) {
 
 function setHidden(value) {
   if (hidden === value) return;
+  perch.version++;
   hidden = value;
   cancelPress();
   dismissReminder();
@@ -853,7 +990,9 @@ async function pollCursor() {
   try {
     if (performance.now() >= visibilityAt) {
       visibilityAt = performance.now() + 1000;
+      const check = visibilityAt;
       const visible = await appWindow.isVisible();
+      if (check !== visibilityAt) return;
       setHidden(document.hidden || !visible);
     }
     if (hidden || resizing || press || pet.mode === "motion") return;
@@ -914,16 +1053,18 @@ canvas.addEventListener("mousemove", async (e) => {
   if (!press || !(e.buttons & 1)) return;
   if (Math.hypot(e.screenX - press.x, e.screenY - press.y) < DRAG_THRESHOLD) return;
   press = null;
+  perch.on = perch.skip = null;
   setState("drag", Infinity, "motion");
+  const started = pet.since;
   pet.vy = 0;
   pendingMove = null;
   lastMoved = performance.now();
   await Promise.all([moving, layout]); // finish window updates before native dragging
-  if (appWindow && pet.state === "drag" && !endingDrag) {
+  if (appWindow && pet.since === started && pet.state === "drag" && !endingDrag && !hidden) {
     try {
       await appWindow.startDragging();
     } catch {
-      endDrag();
+      if (pet.since === started) endDrag();
     }
   }
 });
@@ -945,12 +1086,23 @@ canvas.addEventListener("dblclick", (e) => {
 function endDrag() {
   if (pet.state !== "drag" || endingDrag) return;
   endingDrag = true;
-  queueLayout(async () => {
-    if (appWindow) await fitWindow();
-    pet.vy = 0;
-    if (world.y < world.groundY - 2) setState("fall", Infinity, "motion");
-    else relax();
-  }).finally(() => { endingDrag = false; });
+  if (appWindow) queueLayout(() => {
+    if (pet.state === "drag" && endingDrag) return fitWindow();
+  });
+}
+
+// The first tick after native layout settles samples the ledges at release.
+function finishDrag(windows) {
+  endingDrag = false;
+  perch.windows = windows ?? [];
+  const feet = world.y + world.height;
+  const from = feet - 16 * world.scale + Math.round(FOOT * world.scale);
+  const ledge = landingBetween(world, perch, from, feet);
+  if (ledge) {
+    land(ledge);
+    moveWindow();
+  } else if (world.y < world.groundY - 2) dropOff(perch.windows);
+  else relax();
 }
 
 // Native dragging can swallow mouseup. A stationary drag may still be held.
@@ -1006,6 +1158,30 @@ window.addEventListener("contextmenu", async (e) => {
 });
 
 // ---------- start ----------
+function recall() {
+  if (!appWindow) return;
+  cancelPress();
+  endingDrag = false;
+  pendingMove = null;
+  perch.on = perch.skip = null;
+  pet.vy = 0;
+  setState("idle", Infinity, "motion"); // cancel drag, fall or reminder until placed
+  const started = pet.since;
+  return queueLayout(async () => {
+    try {
+      await appWindow.show();
+      if (pet.since !== started) return;
+      visibilityAt = 0; // ignore a visibility poll from before show()
+      setHidden(false);
+      await fitWindow(undefined, true);
+      if (pet.since !== started) return;
+    } finally {
+      if (pet.since === started) relax();
+    }
+    if (!hidden && setState("happy", 900, "action")) floatText("♥");
+  });
+}
+
 async function start() {
   await loadPet(look.pet);
   await queueLayout(() => fitWindow());
@@ -1013,6 +1189,7 @@ async function start() {
     tauri.event.listen("pixkin://pet", (e) => setPet(e.payload));
     tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
     tauri.event.listen("pixkin://pref", (e) => setPref(e.payload.key, e.payload.value));
+    tauri.event.listen("pixkin://recall", recall);
     appWindow.onMoved(() => { lastMoved = performance.now(); });
     if (!prefs.onTop) appWindow.setAlwaysOnTop(false);
     await appWindow.show();
@@ -1024,9 +1201,11 @@ async function start() {
     });
     setInterval(checkMonitor, 5000);
     setInterval(pollCursor, 150);
+    setInterval(watchPerch, 300);
   }
   for (const key in REMINDERS) restart(key);
   setState("idle", 1500);
+  initAnalogg({ pet, look, setState, floatText, isHidden: () => hidden || document.hidden });
   checkActivity();
   setInterval(checkActivity, 250);
   setInterval(step, TICK_MS);
