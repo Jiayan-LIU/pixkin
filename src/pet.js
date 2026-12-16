@@ -6,6 +6,7 @@ import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
 import { VECTOR_PETS } from "./vector-pets.js";
 import { PAINTED_PETS } from "./painted-pets.js";
+import { initAnalogg } from "./analogg.js";
 
 // HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
 // Order: painted (current desktop style) → vector → HD pixel samples → analogg mono candidates.
@@ -77,7 +78,10 @@ const VECTOR_POSES = {
   yawn: { eyes: "closed" },
   look: { eyes: "open" },
   drag: { eyes: "open" },
+  wave: { eyes: "happy" }, // analogg reactions; painted pets fall back to happy / drag until the art exists
+  worried: { eyes: "open" },
 };
+const POSE_FALLBACK = { wave: "happy", worried: "drag" };
 function buildVector(pet) {
   const imgs = {};
   if (pet.painted) {
@@ -177,7 +181,7 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
   if (look.pet.facesLeft) flip = !flip;
   const { n } = look.cells;
   if (look.cells.vector) return drawVector(pose, flip, offsetY);
-  if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
+  if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells[POSE_FALLBACK[pose]] ?? look.cells.idle, { flip, offsetY });
   const eyes = pose === "blink" || pose === "sleep" || pose === "yawn" ? "closed" : "open";
   const grid = look.cells[eyes];
   const scale = SIZES[look.size];
@@ -204,8 +208,10 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
 
 // Smooth motion for vector pets: breathing, bobbing, tilting and squash on top of the pose image.
 function drawVector(pose, flip, offsetY) {
-  const img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
-  if (!img.complete || !img.naturalWidth) return;
+  const imgs = look.cells.imgs;
+  const ready = (i) => i && i.complete && i.naturalWidth; // missing art never draws as a broken image
+  const img = [imgs[pose], imgs[POSE_FALLBACK[pose]], imgs.idle].find(ready);
+  if (!img) return;
   const dpr = window.devicePixelRatio || 1;
   const size = artSize();
   const t = performance.now();
@@ -243,6 +249,14 @@ function drawVector(pose, flip, offsetY) {
     case "look":
       sy = 1 + 0.02 * Math.sin(t / 450);
       rot = -0.04;
+      break;
+    case "wave": // waggle side to side with a little bounce
+      rot = Math.sin(t / 90) * 0.14;
+      dy -= Math.abs(Math.sin(t / 180)) * size * 0.05;
+      break;
+    case "worried": // quick small shake
+      rot = Math.sin(t / 40) * 0.05;
+      sx = 1 - 0.02 * Math.abs(Math.sin(t / 80));
       break;
   }
   if (look.pet.floats) {
@@ -419,6 +433,14 @@ function step() {
       if (now > pet.until) setState("idle", rand(1000, 2500));
       break;
     }
+    case "wave":
+    case "worried": {
+      // analogg reactions (analogg.js): wave = "come here", worried = "something failed"
+      const wave = pet.state === "wave";
+      draw({ pose: pet.state, flip: pet.dir < 0, offsetY: pet.tick % (wave ? 12 : 4) < (wave ? 6 : 2) ? -1 : 0 });
+      if (now > pet.until) setState("idle", rand(1000, 2500));
+      break;
+    }
     case "drag": {
       draw({ pose: "drag", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
@@ -499,6 +521,7 @@ async function start() {
     tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
     tauri.event.listen("pixkin://pref", (e) => setPref(e.payload.key, e.payload.value));
   }
+  initAnalogg({ pet, look, setState, floatText });
   await measureWorld();
   if (appWindow) {
     // start somewhere along the bottom of the screen
