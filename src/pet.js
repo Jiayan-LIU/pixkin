@@ -80,6 +80,7 @@ function setPref(key, value) {
 const TICK_MS = 1000 / 30;
 const FAST = new Set(["fall", "drag", "happy", "spin", "wave", "startled", "worried"]);
 const GRAVITY = 1.2;
+const TITLE_BAR = 32; // css px: dropping the pet on a title bar still puts it on top
 const DRAG_THRESHOLD = 4; // px the mouse must move before a press becomes a drag
 
 const canvas = document.getElementById("pet");
@@ -616,6 +617,7 @@ async function fitWindow(measured, centered = false) {
       await tauri.core.invoke("set_pet_bounds", { x: at.x, y: at.y, ...target });
     }
     Object.assign(world, at, { scale, area, expanded, base, baseHeight, minY: area.position.y });
+    if (!expanded && perch.on && feet < world.minY + baseHeight) dropOff();
     lastSentX = at.x;
     lastSentY = at.y;
   }
@@ -821,7 +823,9 @@ function frame() {
 
 function step(now, ticks) {
   const phase = now / TICK_MS;
-  if (pet.mode === "reminder" && Date.now() >= reminderEnd) {
+  if (pendingReminder && now >= pendingReminder.until) pendingReminder = null;
+  if (pendingReminder && pet.mode !== "motion") return showReminder(pendingReminder.key, true);
+  if (pet.mode === "reminder" && now >= reminderEnd) {
     dismissReminder();
     return;
   }
@@ -944,7 +948,10 @@ function step(now, ticks) {
 
 // ---------- reminders and time away ----------
 const due = {};
+let lastWall = Date.now();
+let lastTick = performance.now();
 let reminder = null;
+let pendingReminder = null;
 let manualReminder = false;
 let reminderId = 0;
 let reminderEnd = 0;
@@ -957,8 +964,26 @@ let polling = false;
 let lastInput = 0;
 const awayAsleep = () => pet.state === "sleep" && pet.until === Infinity;
 
+// Count sleep on the wall clock, but preserve remaining time across a rollback.
+function wallNow() {
+  const now = Date.now();
+  const tick = performance.now();
+  if (now < lastWall) {
+    const shift = now - lastWall - (tick - lastTick);
+    for (const key in due) due[key] += shift;
+  }
+  lastWall = now;
+  lastTick = tick;
+  return now;
+}
+
 function restart(key) {
-  due[key] = nextDue(key, prefs, Date.now());
+  due[key] = nextDue(key, prefs, wallNow());
+}
+
+function pollAfterCooldown() {
+  const remaining = reminderAfter - performance.now();
+  if (remaining > 0 && wallNow() + remaining >= Math.min(due.drink, due.rest)) nextPoll = reminderAfter;
 }
 
 function dismissReminder() {
@@ -969,14 +994,19 @@ function dismissReminder() {
   bubble.classList.remove("show");
   relax();
   queueLayout(() => fitWindow());
-  reminderAfter = Date.now() + 3000;
-  if (Math.min(due.drink, due.rest) <= reminderAfter) nextPoll = reminderAfter;
+  reminderAfter = performance.now() + 3000;
+  pollAfterCooldown();
 }
 bubble.addEventListener("click", dismissReminder);
 
 function showReminder(key, manual = false) {
   if (typeof key !== "string" || !Object.hasOwn(REMINDERS, key)) return;
-  if (hidden || document.hidden || pet.mode === "motion") return;
+  if (hidden || document.hidden) return;
+  if (pet.mode === "motion") {
+    if (manual) pendingReminder = { key, until: performance.now() + 10000 };
+    return;
+  }
+  if (manual) pendingReminder = null;
   if (manual && pet.mode === "action") relax();
   if (!setState("wave", Infinity, "reminder")) return;
   const id = ++reminderId;
@@ -992,7 +1022,7 @@ function showReminder(key, manual = false) {
       await fitWindow();
     } catch (error) {
       if (reminder && id === reminderId) {
-        if (prefs[key]) due[key] = Date.now();
+        if (prefs[key]) due[key] = wallNow();
         dismissReminder();
       }
       throw error;
@@ -1000,7 +1030,7 @@ function showReminder(key, manual = false) {
     if (!reminder || id !== reminderId) return;
     bubble.style.visibility = "";
     bubble.classList.add("show");
-    reminderEnd = Date.now() + 8000;
+    reminderEnd = performance.now() + 8000;
   });
 }
 
@@ -1012,6 +1042,7 @@ function setHidden(value) {
   cancelPress();
   dismissReminder();
   if (hidden) {
+    pendingReminder = null;
     pendingMove = null;
     if (pet.state === "walk" || pet.state === "fall") {
       pet.vy = 0;
@@ -1030,7 +1061,7 @@ function resumeInput(animate) {
   if (!away) return;
   away = false;
   restart("rest");
-  due.drink = Math.max(due.drink, Date.now() + 3000);
+  due.drink = Math.max(due.drink, wallNow() + 3000);
   if (awayAsleep()) {
     if (animate) {
       setState("startled", 1200, "action");
@@ -1041,7 +1072,7 @@ function resumeInput(animate) {
 
 // Sample before showing anything, including after a suspended computer wakes.
 async function checkActivity() {
-  if (polling || hidden || document.hidden || Date.now() < nextPoll) return;
+  if (polling || hidden || document.hidden || performance.now() < nextPoll) return;
   polling = true;
   const input = lastInput;
   try {
@@ -1052,17 +1083,16 @@ async function checkActivity() {
       if (!manualReminder) dismissReminder();
     } else if (away) resumeInput(true);
     previousIdle = seconds;
-    if (away || reminder || press || Date.now() < reminderAfter || !canStart(pet.mode, "reminder")) return;
-    const key = Object.keys(REMINDERS).find((key) => due[key] <= Date.now());
+    const now = wallNow();
+    if (away || reminder || press || performance.now() < reminderAfter || !canStart(pet.mode, "reminder")) return;
+    const key = Object.keys(REMINDERS).find((key) => due[key] <= now);
     if (key) showReminder(key);
   } catch (error) {
     console.warn(error);
   } finally {
     polling = false;
-    nextPoll = Date.now() + (away ? 1000 : 5000);
-    if (!away && reminderAfter > Date.now() && Math.min(due.drink, due.rest) <= reminderAfter) {
-      nextPoll = Math.min(nextPoll, reminderAfter);
-    }
+    nextPoll = performance.now() + (away ? 1000 : 5000);
+    if (!away) pollAfterCooldown();
   }
 }
 
@@ -1229,7 +1259,7 @@ function finishDrag(windows) {
   endingDrag = false;
   perch.windows = windows ?? [];
   const feet = world.y + world.height;
-  const from = feet - 16 * world.scale + Math.round(FOOT * world.scale);
+  const from = feet - TITLE_BAR * world.scale;
   const ledge = landingBetween(world, perch, from, feet);
   if (ledge) {
     land(ledge);
@@ -1302,9 +1332,9 @@ function recall() {
   const started = pet.since;
   return queueLayout(async () => {
     try {
-      await appWindow.show();
+      await tauri.core.invoke("set_pet_visible", { visible: true });
       if (pet.since !== started) return;
-      visibilityAt = 0; // ignore a visibility poll from before show()
+      visibilityAt = 0; // ignore a visibility poll from before recall
       setHidden(false);
       await fitWindow(undefined, true);
       if (pet.since !== started) return;
@@ -1326,7 +1356,7 @@ async function start() {
     tauri.event.listen("pixkin://remind", (e) => showReminder(e.payload, true));
     appWindow.onMoved(() => { lastMoved = performance.now(); });
     if (!prefs.onTop) appWindow.setAlwaysOnTop(false);
-    await appWindow.show();
+    await tauri.core.invoke("set_pet_visible", { visible: true });
     document.addEventListener("visibilitychange", () => {
       visibilityAt = 0;
       if (document.hidden) setHidden(true);

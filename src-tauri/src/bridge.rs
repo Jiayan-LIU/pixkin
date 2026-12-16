@@ -420,24 +420,28 @@ pub fn parse_request(buf: &[u8]) -> Result<Request, ParseError> {
         headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
     }
     let len = match headers.iter().find(|(k, _)| k == "content-length") {
-        Some((_, v)) => v.parse::<usize>().map_err(|_| ParseError::Bad)?,
+        Some((_, v)) => v.parse::<usize>().map_err(|e| match e.kind() {
+            std::num::IntErrorKind::PosOverflow => ParseError::TooLarge,
+            _ => ParseError::Bad,
+        })?,
         None => 0,
     };
     if headers.iter().any(|(k, _)| k == "transfer-encoding") {
         return Err(ParseError::Bad);
     }
-    if end + 4 + len > MAX_REQUEST {
+    let body_start = end + 4;
+    let body_end = body_start.checked_add(len).ok_or(ParseError::TooLarge)?;
+    if body_end > MAX_REQUEST {
         return Err(ParseError::TooLarge);
     }
-    let body_start = end + 4;
-    if buf.len() < body_start + len {
+    if buf.len() < body_end {
         return Err(ParseError::Incomplete);
     }
     Ok(Request {
         method: method.to_string(),
         path,
         headers,
-        body: buf[body_start..body_start + len].to_vec(),
+        body: buf[body_start..body_end].to_vec(),
     })
 }
 
@@ -687,6 +691,26 @@ mod tests {
         assert_eq!(
             parse_request(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"),
             Err(ParseError::Bad)
+        );
+    }
+
+    #[test]
+    fn parse_content_length_overflow() {
+        let head = b"POST / HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n";
+        assert_eq!(parse_request(head), Err(ParseError::TooLarge));
+    }
+
+    #[test]
+    fn parse_request_size_boundary() {
+        let head = |len| format!("POST / HTTP/1.1\r\nContent-Length: {len:05}\r\n\r\n");
+        let limit = MAX_REQUEST - head(0).len();
+        assert_eq!(
+            parse_request(head(limit).as_bytes()),
+            Err(ParseError::Incomplete)
+        );
+        assert_eq!(
+            parse_request(head(limit + 1).as_bytes()),
+            Err(ParseError::TooLarge)
         );
     }
 

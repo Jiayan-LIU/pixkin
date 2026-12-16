@@ -12,12 +12,21 @@ mod ledges;
 
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+fn show_pet(window: &WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+}
+
+fn is_pet_visible(window: &WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+}
+
 fn toggle_pet(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(true) {
+        if is_pet_visible(&window) {
             let _ = window.hide();
         } else {
-            let _ = window.show();
+            show_pet(&window);
         }
     }
 }
@@ -183,14 +192,17 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 #[tauri::command]
 fn pet_visible(app: AppHandle) -> bool {
     app.get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(true)
+        .is_some_and(|w| is_pet_visible(&w))
 }
 
 #[tauri::command]
 fn set_pet_visible(app: AppHandle, visible: bool) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = if visible { window.show() } else { window.hide() };
+        if visible {
+            show_pet(&window);
+        } else {
+            let _ = window.hide();
+        }
     }
 }
 
@@ -269,8 +281,25 @@ fn start_bridge(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            show_pet(&window);
+            let _ = app.emit_to("main", "pixkin://recall", ());
+        }
+        open_settings(app);
+    }));
+    builder
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             show_settings,
             set_pet_bounds,
@@ -329,7 +358,13 @@ pub fn run() {
             RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
             RunEvent::Exit => {
                 if let Some(file) = bridge_file(app) {
-                    let _ = std::fs::remove_file(file);
+                    let pid = std::fs::read(&file)
+                        .ok()
+                        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+                        .and_then(|info| info["pid"].as_u64());
+                    if pid == Some(u64::from(std::process::id())) {
+                        let _ = std::fs::remove_file(file);
+                    }
                 }
             }
             _ => {}

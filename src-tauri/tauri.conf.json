@@ -15,6 +15,7 @@
         "width": 180,
         "height": 200,
         "resizable": false,
+        "minimizable": false,
         "decorations": false,
         "transparent": true,
         "shadow": false,
