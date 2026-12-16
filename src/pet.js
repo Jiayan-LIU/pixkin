@@ -491,6 +491,18 @@ setInterval(() => {
 }, 250);
 
 // ---------- start ----------
+async function recall() {
+  if (!appWindow) return;
+  await measureWorld(false);
+  world.x = Math.round((world.minX + world.maxX) / 2);
+  world.y = world.groundY;
+  lastSentX = lastSentY = null;
+  moveWindow();
+  await appWindow.show();
+  setState("happy", 900);
+  floatText("♥");
+}
+
 async function start() {
   applyLook();
   if (tauri) {
@@ -498,6 +510,8 @@ async function start() {
     tauri.event.listen("pixkin://pet", (e) => setPet(e.payload));
     tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
     tauri.event.listen("pixkin://pref", (e) => setPref(e.payload.key, e.payload.value));
+    // settings window → "叫它回来": put the pet back in the middle of the screen
+    tauri.event.listen("pixkin://recall", recall);
   }
   await measureWorld();
   if (appWindow) {

@@ -10,14 +10,24 @@ import { PAINTED_PETS } from "./painted-pets.js";
 const tauri = window.__TAURI__;
 const emit = (event, payload) => tauri?.event.emit(event, payload);
 const invoke = (cmd, args) => (tauri ? tauri.core.invoke(cmd, args) : Promise.resolve(null));
+const $ = (id) => document.getElementById(id);
 
 // Same ids and order as pet.js.
-const GROUPS = [
-  { title: "手绘", pets: PAINTED_PETS.map((p) => ({ ...p, id: `art-${p.id}`, kind: "painted" })) },
-  { title: "桌面风格", pets: VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, kind: "vector" })) },
+const MAIN = PAINTED_PETS.map((p) => ({ ...p, id: `art-${p.id}`, kind: "painted" }));
+const OLD_GROUPS = [
+  { title: "矢量", pets: VECTOR_PETS.map((p) => ({ ...p, id: `v-${p.id}`, kind: "vector" })) },
   { title: "高清像素", pets: HD_PETS.map((p) => ({ ...p, id: `hd-${p.id}`, kind: "hd" })) },
   { title: "单色像素（analogg 原版）", pets: MONO_PETS.map((p) => ({ ...p, kind: "mono" })) },
 ];
+const ALL = [...MAIN, ...OLD_GROUPS.flatMap((g) => g.pets)];
+
+// On-screen size of the pet in CSS px, per kind — keep in step with pet.js.
+const SIZE_PX = {
+  painted: { small: 90, medium: 120, large: 160 },
+  vector: { small: 80, medium: 110, large: 140 },
+  pixel: { small: 64, medium: 96, large: 128 },
+};
+const sizePx = (pet, size) => (SIZE_PX[pet.kind] ?? SIZE_PX.pixel)[size];
 
 const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true };
 const BOOL_PREFS = new Set(["wander", "sleepy", "onTop"]);
@@ -35,28 +45,38 @@ function set(key, value) {
   else emit("pixkin://pref", { key, value });
 }
 
-// ---------- thumbnails ----------
-const THUMB = 112; // canvas px (shown at 56 css px)
+let toastTimer = 0;
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1600);
+}
+
+// ---------- tabs ----------
+function bindTabs() {
+  document.querySelectorAll(".tab").forEach((tab) =>
+    tab.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t === tab));
+      document.querySelectorAll(".page").forEach((p) => p.classList.toggle("on", p.id === `page-${tab.dataset.page}`));
+    }),
+  );
+}
+
+// ---------- thumbnails for the older pixel / vector pets ----------
+const THUMB = 112; // canvas px
 
 function drawThumb(canvas, pet) {
   const ctx = canvas.getContext("2d");
   canvas.width = canvas.height = THUMB;
-  if (pet.kind === "painted") {
-    const img = new Image();
-    img.onload = () => {
-      const k = Math.min(THUMB / img.naturalWidth, THUMB / img.naturalHeight);
-      const w = img.naturalWidth * k, h = img.naturalHeight * k;
-      ctx.drawImage(img, (THUMB - w) / 2, (THUMB - h) / 2, w, h);
-    };
-    img.src = pet.src;
-    return;
-  }
   if (pet.kind === "vector") {
     const img = new Image();
     img.onload = () => ctx.drawImage(img, 0, 0, THUMB, THUMB);
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(pet.draw({ eyes: "open" }));
     return;
   }
+  canvas.style.imageRendering = "pixelated";
   ctx.imageSmoothingEnabled = false;
   if (pet.kind === "hd") {
     const rows = pet.frames.idle;
@@ -86,89 +106,271 @@ function drawThumb(canvas, pet) {
   each((x, y) => ctx.fillRect(x, y, Math.ceil(cell), Math.ceil(cell)));
 }
 
+function petPicture(pet) {
+  if (pet.kind === "painted") {
+    const img = new Image();
+    img.src = pet.src;
+    img.alt = "";
+    img.draggable = false;
+    return img;
+  }
+  const canvas = document.createElement("canvas");
+  drawThumb(canvas, pet);
+  return canvas;
+}
+
+function petCard(pet) {
+  const btn = document.createElement("button");
+  btn.className = "card";
+  btn.dataset.id = pet.id;
+  btn.title = pet.name;
+  const name = document.createElement("span");
+  name.textContent = pet.name;
+  btn.append(petPicture(pet), name);
+  btn.addEventListener("click", () => choosePet(pet.id));
+  return btn;
+}
+
 function buildPets() {
-  const box = document.getElementById("pets");
-  const current = get("pet");
-  for (const group of GROUPS) {
-    const h = document.createElement("h3");
+  const main = $("main-pets");
+  MAIN.forEach((pet) => main.append(petCard(pet)));
+  const old = $("old-pets");
+  for (const group of OLD_GROUPS) {
+    const h = document.createElement("div");
+    h.className = "mini-title";
     h.textContent = group.title;
     const grid = document.createElement("div");
-    grid.className = "grid";
-    for (const pet of group.pets) {
-      const btn = document.createElement("button");
-      btn.className = "pet" + (pet.id === current ? " on" : "");
-      btn.dataset.id = pet.id;
-      btn.title = pet.name;
-      const canvas = document.createElement("canvas");
-      if (pet.kind === "painted" || pet.kind === "vector") canvas.style.imageRendering = "auto";
-      drawThumb(canvas, pet);
-      const name = document.createElement("span");
-      name.textContent = pet.name;
-      btn.append(canvas, name);
-      btn.addEventListener("click", () => {
-        set("pet", pet.id);
-        box.querySelectorAll(".pet.on").forEach((el) => el.classList.remove("on"));
-        btn.classList.add("on");
-      });
-      grid.append(btn);
-    }
-    box.append(h, grid);
+    grid.className = "mini";
+    group.pets.forEach((pet) => grid.append(petCard(pet)));
+    old.append(h, grid);
   }
+  markPet(get("pet"));
+}
+
+function markPet(id) {
+  document.querySelectorAll(".card").forEach((c) => c.classList.toggle("on", c.dataset.id === id));
+  // keep an old pet visible if it is the chosen one
+  if (!MAIN.some((p) => p.id === id)) $("more").open = true;
+}
+
+function choosePet(id) {
+  const pet = ALL.find((p) => p.id === id);
+  if (!pet) return;
+  set("pet", id);
+  markPet(id);
+  preview.show(pet);
+  preview.play("happy");
+}
+
+// ---------- live preview ----------
+// Shows the chosen pet at its real on-screen size, with the same poses it uses on the desktop.
+const POSE_CHIPS = [
+  ["idle", "待着"],
+  ["walk", "走路"],
+  ["happy", "开心"],
+  ["look", "张望"],
+  ["yawn", "打哈欠"],
+  ["sleep", "睡觉"],
+  ["drag", "被拎起来"],
+];
+
+const preview = {
+  pet: null,
+  pose: "idle", // the chip that is selected
+  timers: [],
+  wrap: $("pet-wrap"),
+  img: $("preview"),
+  canvas: $("preview-canvas"),
+
+  clear() {
+    this.timers.forEach(clearInterval);
+    this.timers.forEach(clearTimeout);
+    this.timers = [];
+  },
+
+  frame(name) {
+    const p = this.pet;
+    if (p.kind !== "painted") return;
+    this.img.src = name === "idle" ? p.src : p.poses[name] ?? p.src;
+  },
+
+  resize() {
+    const px = sizePx(this.pet, get("size"));
+    this.wrap.style.width = this.wrap.style.height = `${px}px`;
+  },
+
+  show(pet) {
+    this.pet = pet;
+    $("pet-name").textContent = pet.name;
+    const painted = pet.kind === "painted";
+    this.img.hidden = !painted;
+    this.canvas.hidden = painted;
+    if (!painted) drawThumb(this.canvas, pet);
+    $("poses").hidden = !painted;
+    this.resize();
+    this.play(painted ? this.pose : "idle");
+  },
+
+  // pose: idle | walk | happy | look | yawn | sleep | drag
+  play(pose) {
+    this.clear();
+    const w = this.wrap;
+    w.className = "pet-wrap";
+    w.classList.toggle("flip", !!this.pet.facesLeft && pose === "walk");
+    void w.offsetWidth; // restart CSS animations
+    const back = () => this.play(this.pose);
+    switch (pose) {
+      case "walk": {
+        let step = 0;
+        this.frame("walk0");
+        w.classList.add(this.pet.floats ? "float" : "walk");
+        this.timers.push(setInterval(() => this.frame(`walk${++step % 2}`), 200));
+        break;
+      }
+      case "happy":
+        this.frame("happy");
+        w.classList.add("hop");
+        hearts();
+        if (this.pose !== "happy") this.timers.push(setTimeout(back, 900));
+        else this.timers.push(setTimeout(() => this.play("happy"), 1400));
+        break;
+      case "drag":
+        this.frame("drag");
+        w.classList.add("drag");
+        break;
+      case "sleep":
+      case "look":
+      case "yawn":
+        this.frame(pose);
+        w.classList.add(this.pet.floats ? "float" : "breathe");
+        break;
+      default: {
+        this.frame("idle");
+        w.classList.add(this.pet.floats ? "float" : "breathe");
+        // blink every few seconds
+        this.timers.push(
+          setInterval(() => {
+            this.frame("blink");
+            setTimeout(() => this.pose === "idle" && this.frame("idle"), 160);
+          }, 3200),
+        );
+      }
+    }
+  },
+};
+
+function hearts() {
+  const fx = $("stage-fx");
+  const el = document.createElement("div");
+  el.className = "heart";
+  el.textContent = "♥";
+  el.style.left = `calc(50% + ${Math.round(Math.random() * 40 - 20)}px)`;
+  fx.append(el);
+  setTimeout(() => el.remove(), 1200);
+}
+
+function buildPreview() {
+  const box = $("poses");
+  for (const [pose, label] of POSE_CHIPS) {
+    const chip = document.createElement("button");
+    chip.className = "chip" + (pose === "idle" ? " on" : "");
+    chip.textContent = label;
+    chip.addEventListener("click", () => {
+      preview.pose = pose;
+      box.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", c === chip));
+      preview.play(pose);
+    });
+    box.append(chip);
+  }
+  // pat on the head
+  $("stage").addEventListener("click", () => preview.pet.kind === "painted" ? preview.play("happy") : hearts());
+  // preload every pose so switching never flickers
+  for (const p of MAIN) Object.values(p.poses).forEach((src) => (new Image().src = src));
+  preview.show(ALL.find((p) => p.id === get("pet")) ?? MAIN[0]);
 }
 
 // ---------- segmented buttons & switches ----------
 function bindControls() {
   document.querySelectorAll(".seg[data-pref]").forEach((seg) => {
     const key = seg.dataset.pref;
-    const mark = (value) =>
-      seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === value));
-    mark(get(key));
     seg.addEventListener("click", (e) => {
       const b = e.target.closest("button");
       if (!b) return;
       set(key, b.dataset.value);
-      mark(b.dataset.value);
+      markSeg(seg, b.dataset.value);
+      if (key === "size") preview.resize();
     });
   });
   document.querySelectorAll("input.switch[data-pref]").forEach((input) => {
-    const key = input.dataset.pref;
-    input.checked = get(key);
-    input.addEventListener("change", () => set(key, input.checked));
+    input.addEventListener("change", () => set(input.dataset.pref, input.checked));
   });
+  syncControls();
 
-  const visible = document.getElementById("visible");
+  const visible = $("visible");
   visible.addEventListener("change", () => invoke("set_pet_visible", { visible: visible.checked }));
 
-  const autostart = document.getElementById("autostart");
+  const autostart = $("autostart");
   autostart.addEventListener("change", async () => {
+    const want = autostart.checked;
     autostart.disabled = true;
     try {
-      autostart.checked = !!(await invoke("set_autostart", { enabled: autostart.checked }));
+      autostart.checked = !!(await invoke("set_autostart", { enabled: want }));
+      toast(autostart.checked ? "开机会自动启动" : "已关闭开机启动");
     } catch (err) {
-      autostart.checked = !autostart.checked;
+      autostart.checked = !want;
+      toast("没能修改开机启动");
       console.error(err);
     }
     autostart.disabled = false;
   });
 
-  document.getElementById("quit").addEventListener("click", () => invoke("quit"));
+  $("recall").addEventListener("click", () => {
+    emit("pixkin://recall");
+    visible.checked = true;
+    toast("它回来啦");
+  });
+
+  $("reset").addEventListener("click", () => {
+    for (const [key, value] of Object.entries(DEFAULTS)) {
+      localStorage.removeItem(`pixkin.${key}`);
+      set(key, value);
+    }
+    syncControls();
+    markPet(DEFAULTS.pet);
+    preview.show(ALL.find((p) => p.id === DEFAULTS.pet));
+    toast("已恢复默认设置");
+  });
+
+  $("repo").addEventListener("click", () => invoke("open_repo"));
+  $("quit").addEventListener("click", () => invoke("quit"));
+}
+
+function markSeg(seg, value) {
+  seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.value === value));
+}
+
+function syncControls() {
+  document.querySelectorAll(".seg[data-pref]").forEach((seg) => markSeg(seg, get(seg.dataset.pref)));
+  document.querySelectorAll("input.switch[data-pref]").forEach((input) => (input.checked = get(input.dataset.pref)));
 }
 
 // The tray can show / hide the pet while this window is open, so re-read live state on focus.
 async function refreshLive() {
   const [visible, autostart] = await Promise.all([invoke("pet_visible"), invoke("get_autostart")]);
-  document.getElementById("visible").checked = visible ?? true;
-  document.getElementById("autostart").checked = !!autostart;
+  $("visible").checked = visible ?? true;
+  $("autostart").checked = !!autostart;
 }
 
 async function start() {
+  bindTabs();
   buildPets();
+  buildPreview();
   bindControls();
   await refreshLive();
   window.addEventListener("focus", refreshLive);
   if (tauri) {
     const version = await tauri.app.getVersion().catch(() => null);
-    if (version) document.getElementById("version").textContent = `Pixkin v${version}`;
+    if (version) $("version").textContent = `版本 ${version}`;
   }
 }
 
