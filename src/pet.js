@@ -58,6 +58,9 @@ const VECTOR_POSES = {
   happy: { eyes: "happy" },
   walk0: { eyes: "open", step: 1 },
   walk1: { eyes: "open", step: 2 },
+  yawn: { eyes: "closed" },
+  look: { eyes: "open" },
+  drag: { eyes: "open" },
 };
 function buildVector(pet) {
   const imgs = {};
@@ -152,14 +155,14 @@ function setSize(size) {
 }
 
 // ---------- drawing ----------
-// pose: idle | blink | sleep | happy | walk0 | walk1. offsetY is in cells (negative = up).
+// pose: idle | blink | sleep | happy | walk0 | walk1 | yawn | look | drag. offsetY is in cells (negative = up).
 // flip = true means "moving left". Drawings that already look left are mirrored the other way.
 function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } = {}) {
   if (look.pet.facesLeft) flip = !flip;
   const { n } = look.cells;
   if (look.cells.vector) return drawVector(pose, flip, offsetY);
   if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
-  const eyes = pose === "blink" || pose === "sleep" ? "closed" : "open";
+  const eyes = pose === "blink" || pose === "sleep" || pose === "yawn" ? "closed" : "open";
   const grid = look.cells[eyes];
   const scale = SIZES[look.size];
   const cell = (BASE / n) * scale;
@@ -211,7 +214,19 @@ function drawVector(pose, flip, offsetY) {
       break;
     }
     case "drag":
+    case "fall":
       rot = Math.sin(t / 180) * 0.15;
+      break;
+    case "yawn": {
+      // stretch up, hold, settle back
+      const k = Math.max(0, Math.min(1, 1 - (pet.until - t) / 2400));
+      sy = 1 + 0.06 * Math.sin(k * Math.PI);
+      sx = 1 - 0.03 * Math.sin(k * Math.PI);
+      break;
+    }
+    case "look":
+      sy = 1 + 0.02 * Math.sin(t / 450);
+      rot = -0.04;
       break;
   }
   if (look.pet.floats) {
@@ -328,9 +343,13 @@ function pickNext() {
   const roll = Math.random();
   if (performance.now() - pet.idleSince > 20000 && roll < 0.5) {
     setState("sleep", rand(6000, 12000));
-  } else if (roll < 0.55) {
+  } else if (roll < 0.5) {
     pet.dir = Math.random() < 0.5 ? -1 : 1;
     setState("walk", rand(2000, 6000));
+  } else if (roll < 0.62) {
+    setState("look", rand(1800, 3200)); // glance around
+  } else if (roll < 0.7 || (performance.now() - pet.idleSince > 12000 && roll < 0.8)) {
+    setState("yawn", 2400);
   } else {
     setState("idle", rand(1500, 4000));
   }
@@ -374,12 +393,22 @@ function step() {
       if (now > pet.until) setState("idle", rand(1000, 2500));
       break;
     }
+    case "yawn": {
+      draw({ pose: "yawn", flip: pet.dir < 0 });
+      if (now > pet.until) setState("idle", rand(1500, 3000));
+      break;
+    }
+    case "look": {
+      draw({ pose: "look", flip: pet.dir < 0 });
+      if (now > pet.until) setState("idle", rand(1000, 2500));
+      break;
+    }
     case "drag": {
-      draw({ pose: "happy", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
+      draw({ pose: "drag", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
     }
     case "fall": {
-      draw({ flip: pet.dir < 0 });
+      draw({ pose: "drag", flip: pet.dir < 0 });
       pet.vy += GRAVITY * world.scale;
       world.y += pet.vy;
       if (world.y >= world.groundY) {
