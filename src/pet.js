@@ -1,13 +1,12 @@
 // Pixkin — the pet's brain.
-// A tiny state machine: idle → walk → idle → sleep …, plus drag, fall and click reactions.
-// The whole window is the pet: we move the OS window around the screen.
+// The pet walks by moving its transparent OS window.
 
+import { canStart, clamp, isAway, minutes, nextDue, placeWindow, REMINDERS, windowSize } from "./pet-logic.js";
 import { PETS as MONO_PETS } from "./pets.js";
 import { HD_PETS, HD_PALETTE } from "./hd-pets.js";
 import { VECTOR_PETS } from "./vector-pets.js";
 import { PAINTED_PETS } from "./painted-pets.js";
 
-// HD pets (desktop style) come first; ids are prefixed so they never clash with the mono ones.
 // Order: painted (current desktop style) → vector → HD pixel samples → analogg mono candidates.
 // Which way each drawing looks, so the pet always faces where it is going.
 // Front-facing pets are just mirrored; side-view pets must look ahead.
@@ -25,7 +24,6 @@ const COLORS = {
   body: "#F4F1EA", // 米白 cream
   sleep: "#A19D94", // 浅灰 light grey
   outline: "#050505", // background black, used as a thin outline so the pet reads on any wallpaper
-  heart: "#E87D4D", // 橙 orange
 };
 const BASE = 64; // every pet is 64×64 base px (the size it has on the analogg screen)
 const SIZES = { small: 1, medium: 1.5, large: 2 }; // screen px per base px
@@ -38,19 +36,36 @@ const artSize = () => (look.pet.painted ? PAINTED_SIZES : VECTOR_SIZES)[look.siz
 const WALK_SPEEDS = { slow: 0.8, normal: 1.5, fast: 2.6 }; // physical px per tick (scaled by DPI below)
 
 // Behaviour settings, changed from the settings window (settings.js) and kept in localStorage.
+function storedChoice(key, choices, fallback) {
+  const value = localStorage.getItem("pixkin." + key);
+  return Object.hasOwn(choices, value) ? value : fallback;
+}
+
 const prefs = {
-  speed: WALK_SPEEDS[localStorage.getItem("pixkin.speed")] ? localStorage.getItem("pixkin.speed") : "normal",
+  drink: localStorage.getItem("pixkin.drink") !== "0",
+  drinkEvery: minutes(localStorage.getItem("pixkin.drinkEvery")) ?? "45",
+  rest: localStorage.getItem("pixkin.rest") !== "0",
+  restEvery: minutes(localStorage.getItem("pixkin.restEvery")) ?? "20",
+  speed: storedChoice("speed", WALK_SPEEDS, "normal"),
   wander: localStorage.getItem("pixkin.wander") !== "0", // walks around on its own
   sleepy: localStorage.getItem("pixkin.sleepy") !== "0", // dozes off after a while
   onTop: localStorage.getItem("pixkin.onTop") !== "0", // stays above other windows
 };
 function setPref(key, value) {
-  if (!(key in prefs)) return;
-  if (key === "speed" && !WALK_SPEEDS[value]) return;
+  if (typeof key !== "string" || !Object.hasOwn(prefs, key)) return;
+  if (key.endsWith("Every")) value = minutes(value);
+  if (typeof prefs[key] !== typeof value || prefs[key] === value) return;
+  if (key === "speed" && !Object.hasOwn(WALK_SPEEDS, value)) return;
   prefs[key] = value;
-  if (key === "onTop" && appWindow) appWindow.setAlwaysOnTop(!!value);
-  if (key === "wander" && !value && pet.state === "walk") setState("idle", rand(1500, 4000));
-  if (key === "sleepy" && !value && pet.state === "sleep") setState("idle", rand(1500, 3000));
+  localStorage.setItem("pixkin." + key, typeof value === "boolean" ? (value ? "1" : "0") : value);
+  const timer = key.replace(/Every$/, "");
+  if (timer in REMINDERS) {
+    restart(timer);
+    if (reminder === timer) dismissReminder();
+  }
+  if (key === "onTop" && appWindow) appWindow.setAlwaysOnTop(value);
+  if (key === "wander" && !value && pet.state === "walk") relax();
+  if (key === "sleepy" && !value && pet.state === "sleep") relax();
 }
 const TICK_MS = 1000 / 30;
 const GRAVITY = 1.2;
@@ -58,12 +73,14 @@ const DRAG_THRESHOLD = 4; // px the mouse must move before a press becomes a dra
 
 const canvas = document.getElementById("pet");
 const ctx = canvas.getContext("2d");
+const stage = document.getElementById("stage");
+const bubble = document.getElementById("bubble");
 const fx = document.getElementById("fx");
 
 const look = {
   pet: PETS.find((p) => p.id === localStorage.getItem("pixkin.pet")) ?? PETS.find((p) => p.id === DEFAULT_PET),
-  size: SIZES[localStorage.getItem("pixkin.size")] ? localStorage.getItem("pixkin.size") : "medium",
-  cells: null, // { n, open: Uint8Array, closed: Uint8Array }
+  size: storedChoice("size", SIZES, "medium"),
+  cells: null,
 };
 
 // Vector pets: pre-render each pose's SVG into an <img> once.
@@ -77,14 +94,23 @@ const VECTOR_POSES = {
   yawn: { eyes: "closed" },
   look: { eyes: "open" },
   drag: { eyes: "open" },
+  wave: { eyes: "open" },
+  shy: { eyes: "open" },
+  eat: { eyes: "open" },
+  pat: { eyes: "closed" },
+  startled: { eyes: "open" },
+  sit: { eyes: "open" },
+  worried: { eyes: "open" },
 };
 function buildVector(pet) {
   const imgs = {};
   if (pet.painted) {
-    // one picture per pose when we have it (pet.poses), otherwise the main picture
-    const cache = {};
-    const load = (src) => cache[src] ?? (cache[src] = Object.assign(new Image(), { src }));
-    for (const pose of Object.keys(VECTOR_POSES)) imgs[pose] = load(pet.poses?.[pose] ?? pet.src);
+    for (const pose of ["idle", ...Object.keys(pet.poses)]) {
+      const img = new Image();
+      img.onerror = () => { delete imgs[pose]; };
+      imgs[pose] = img;
+      img.src = pet.poses[pose] ?? pet.src;
+    }
     return { vector: true, n: 0, imgs };
   }
   for (const [pose, opts] of Object.entries(VECTOR_POSES)) {
@@ -99,7 +125,11 @@ function buildCells(pet) {
   if (pet.vector) return buildVector(pet);
   if (pet.hd) {
     const f = pet.frames;
-    return { hd: true, n: f.idle.length, idle: f.idle, blink: f.blink, sleep: f.sleep, happy: f.happy, walk0: f.walk[0], walk1: f.walk[1] };
+    return {
+      hd: true, n: f.idle.length, idle: f.idle, blink: f.blink, sleep: f.sleep,
+      happy: f.happy, walk0: f.walk[0], walk1: f.walk[1],
+      wave: f.happy, shy: f.happy, eat: f.happy, pat: f.blink, startled: f.happy,
+    };
   }
   const n = pet.rows.length;
   const open = new Uint8Array(n * n);
@@ -112,8 +142,48 @@ function buildCells(pet) {
   return { n, open, closed };
 }
 
-function applyLook() {
-  look.cells = buildCells(look.pet);
+// Cache the empty fraction above the head, independent of size and DPI.
+async function measureTop(next, cells) {
+  if (cells.hd) return cells.idle.findIndex((row) => [...row].some((c) => HD_PALETTE[c])) / cells.n;
+  if (!cells.vector) return Math.floor(cells.open.indexOf(1) / cells.n) / cells.n;
+  const img = cells.imgs.idle;
+  try {
+    await img.decode();
+    const probe = document.createElement("canvas");
+    probe.width = img.naturalWidth;
+    probe.height = img.naturalHeight;
+    const context = probe.getContext("2d");
+    context.drawImage(img, 0, 0);
+    const { data } = context.getImageData(0, 0, probe.width, probe.height);
+    // Keep the upper edge so a tilted ear or fin can lead the wave.
+    const edge = [];
+    let top = 1;
+    for (let x = 0; x < probe.width; x++) {
+      for (let y = 0; y < probe.height; y++) {
+        if (!data[4 * (y * probe.width + x) + 3]) continue;
+        top = Math.min(top, y / probe.height);
+        edge.push([(x + 0.5) / probe.width - 0.5, 0.5 - y / probe.height]);
+        break;
+      }
+    }
+    next.edge = edge;
+    return edge.length ? top : 0;
+  } catch {
+    // Keep the full frame if the idle picture is unavailable.
+  }
+  return 0;
+}
+
+async function loadPet(next) {
+  const cells = buildCells(next);
+  next.top ??= await measureTop(next, cells);
+  look.pet = next;
+  look.cells = cells;
+  sizeCanvas();
+}
+
+function sizeCanvas() {
+  sleepDir = 0;
   if (look.cells.vector) {
     const dpr = window.devicePixelRatio || 1;
     const css = artSize() + 24; // room to hop, tilt and flap
@@ -122,7 +192,7 @@ function applyLook() {
     canvas.style.width = canvas.style.height = `${css}px`;
     canvas.style.bottom = "0px";
     ctx.imageSmoothingEnabled = true;
-    fitWindow(css, css);
+    look.canvasSize = css;
     return;
   }
   canvas.style.width = canvas.style.height = "";
@@ -133,59 +203,67 @@ function applyLook() {
   ctx.imageSmoothingEnabled = false;
   // keep the feet on the ground: hide the bottom padding below the window edge
   canvas.style.bottom = `${-(pad - Math.max(1, Math.round(scale)))}px`;
-  fitWindow(canvas.width, canvas.height);
-}
-
-// Resize the OS window to fit the pet (plus room above for hearts / zzz), so a
-// big pet or a high-DPI screen never clips it. Keeps the feet on the ground.
-async function fitWindow(cssW, cssH) {
-  if (!appWindow) return;
-  const w = Math.ceil(cssW) + 24;
-  const h = Math.ceil(cssH) + 44;
-  await appWindow.setSize(new tauri.dpi.LogicalSize(w, h));
-  await measureWorld(false);
-  if (!look.started) return; // start() places the pet itself
-  if (pet.state !== "drag" && pet.state !== "fall") {
-    world.x = Math.max(world.minX, Math.min(world.maxX, world.x));
-    world.y = world.groundY;
-    lastSentX = lastSentY = null;
-    moveWindow();
-  }
+  look.canvasSize = canvas.width;
 }
 
 function setPet(id) {
-  const pet = PETS.find((p) => p.id === id);
-  if (!pet) return;
-  look.pet = pet;
-  localStorage.setItem("pixkin.pet", id);
-  applyLook();
-  setState("happy", 900);
-  floatText(pet.name);
+  const next = PETS.find((p) => p.id === id);
+  if (!next) return;
+  queueLayout(async () => {
+    await loadPet(next);
+    localStorage.setItem("pixkin.pet", id);
+    await fitWindow();
+    if (pet.mode === "life") {
+      setState("happy", 900);
+      floatText(next.name);
+    }
+  });
 }
 
 function setSize(size) {
-  if (!SIZES[size]) return;
-  look.size = size;
-  localStorage.setItem("pixkin.size", size);
-  applyLook();
+  if (!Object.hasOwn(SIZES, size)) return;
+  queueLayout(() => {
+    look.size = size;
+    localStorage.setItem("pixkin.size", size);
+    sizeCanvas();
+    return fitWindow();
+  });
 }
 
 // ---------- drawing ----------
-// pose: idle | blink | sleep | happy | walk0 | walk1 | yawn | look | drag. offsetY is in cells (negative = up).
+// Move the drawing, not the hover target.
+const rub = (pose) => pose === "shy" ? Math.sin(performance.now() / 110) : 0;
+const floatLift = (t) => 0.06 - 0.05 * Math.sin(t / 600);
+const hdLift = (t) => 1 - Math.round(Math.sin(t / 400));
+
 // flip = true means "moving left". Drawings that already look left are mirrored the other way.
 function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } = {}) {
-  if (look.pet.facesLeft) flip = !flip;
+  // All painted glances point up-left, including the front-facing pets.
+  if (look.pet.facesLeft || (look.pet.painted && pose === "look")) flip = !flip;
   const { n } = look.cells;
   if (look.cells.vector) return drawVector(pose, flip, offsetY);
-  if (look.cells.hd) return drawHd(look.cells[pose] ?? look.cells.idle, { flip, offsetY });
-  const eyes = pose === "blink" || pose === "sleep" || pose === "yawn" ? "closed" : "open";
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // A little bounce also reads on perfectly symmetric sprites.
+  if (pet.state === "wave" || pet.state === "spin") {
+    const spin = pet.state === "spin";
+    const bounce = Math.sin((performance.now() - pet.since) * Math.PI / (spin ? 200 : 400)) ** 2;
+    const squeeze = spin ? 0.28 * bounce : 0;
+    const hop = 0.07 * bounce;
+    ctx.setTransform(1 - squeeze, 0, 0, 1 - hop, canvas.width * squeeze / 2, canvas.height * look.pet.top * hop);
+  }
+  if (look.cells.hd) {
+    const rows = look.cells[pose] ?? look.cells.idle;
+    return drawHd(rows, { flip, offsetY, pose });
+  }
+  const eyes = pose === "blink" || pose === "sleep" || pose === "yawn" || pose === "pat" ? "closed" : "open";
   const grid = look.cells[eyes];
   const scale = SIZES[look.size];
   const cell = (BASE / n) * scale;
   const line = Math.max(1, Math.round(scale)); // outline thickness in screen px
   const pad = Math.ceil(scale) * 2;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const at = (x, y) => [pad + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell];
+  const left = pad + Math.round((pad - line) * rub(pose));
+  const at = (x, y) => [left + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell];
   ctx.fillStyle = COLORS.outline;
   for (let y = 0; y < n; y++)
     for (let x = 0; x < n; x++)
@@ -204,8 +282,10 @@ function draw({ pose = "idle", flip = false, offsetY = 0, color = COLORS.body } 
 
 // Smooth motion for vector pets: breathing, bobbing, tilting and squash on top of the pose image.
 function drawVector(pose, flip, offsetY) {
-  const img = look.cells.imgs[pose] ?? look.cells.imgs.idle;
-  if (!img.complete || !img.naturalWidth) return;
+  const { imgs } = look.cells;
+  const fallback = pose === "side" ? imgs.idle : imgs.happy;
+  const img = [imgs[pose], fallback, imgs.idle].find((i) => i?.complete && i.naturalWidth);
+  if (!img) return;
   const dpr = window.devicePixelRatio || 1;
   const size = artSize();
   const t = performance.now();
@@ -223,6 +303,25 @@ function drawVector(pose, flip, offsetY) {
       dy -= Math.abs(Math.sin(t / 160)) * size * 0.04;
       rot = Math.sin(t / 160) * 0.06;
       break;
+    case "wave":
+      rot = 0.045 * Math.sin((t - pet.since) / 155);
+      break;
+    case "eat":
+      sy = 1 - 0.035 * Math.sin((t - pet.since) / 85) ** 2;
+      sx = 1 + (1 - sy) * 0.5;
+      break;
+    case "pat":
+      sy = 1 - 0.075 * Math.sin((t - pet.since) / 310) ** 2;
+      sx = 1 + (1 - sy) * 0.45;
+      break;
+    case "startled": {
+      const k = clamp((t - pet.since) / 350, 0, 1);
+      const jump = Math.sin(k * Math.PI) * (1 - k);
+      dy -= size * 0.13 * jump;
+      sy = 1 + 0.075 * jump;
+      sx = 1 - 0.05 * jump;
+      break;
+    }
     case "happy": {
       const k = Math.max(0, Math.min(1, 1 - (pet.until - t) / 900));
       sy = 1 + 0.12 * Math.sin(k * Math.PI * 2) * (1 - k);
@@ -246,45 +345,88 @@ function drawVector(pose, flip, offsetY) {
       break;
   }
   if (look.pet.floats) {
-    dy += Math.sin(t / 600) * size * 0.05 - size * 0.06;
+    dy -= floatLift(t) * size;
     rot += Math.sin(t / 600 + 1) * 0.05;
   }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.resetTransform();
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  // anchor at the feet (bottom centre) so squash and tilt look grounded
-  ctx.setTransform(dpr, 0, 0, dpr, canvas.width / 2, canvas.height - 2 * dpr + dy * dpr);
+  const w = canvas.width / dpr, h = canvas.height / dpr;
+  // Derive the body centre from the feet, including the swimmer's normal tilt.
+  let cx = w / 2 + Math.sin(rot) * size * sy / 2 + 3 * rub(pose);
+  let cy = h - 2 + dy - Math.cos(rot) * size * sy / 2;
+  if (pet.state === "spin") {
+    const k = clamp((t - pet.since) / 800, 0, 1);
+    const blend = Math.sin(Math.min(k, 1 - k, 0.125) * 4 * Math.PI);
+    cx += (w / 2 - cx) * blend;
+    cy += (h / 2 - cy) * blend;
+    rot += k * 2 * Math.PI;
+    const room = 2 * Math.min(cx, w - cx, cy, h - cy) - 2;
+    sx = sy = Math.min(1, room / (size * (Math.abs(Math.cos(rot)) + Math.abs(Math.sin(rot)))));
+  }
+  // Allow for the outer corners when a jump or sway combines with floating.
+  const cos = Math.abs(Math.cos(rot)), sin = Math.abs(Math.sin(rot));
+  const halfW = size * (sx * cos + sy * sin) / 2 + 1;
+  const halfH = size * (sx * sin + sy * cos) / 2 + 1;
+  cx = clamp(cx, halfW, w - halfW);
+  cy = clamp(cy, halfH, h - halfH);
+  if (reminder && look.pet.edge?.length) {
+    const tilt = Math.sin(rot) * (flip ? -1 : 1);
+    let top = -Infinity;
+    for (const [x, y] of look.pet.edge) top = Math.max(top, y * cos - x * tilt);
+    bubble.style.bottom = `${h - cy + size * top + BUBBLE_GAP}px`;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, cx * dpr, cy * dpr);
   ctx.rotate(rot);
   ctx.scale((flip ? -1 : 1) * sx, sy);
   if (look.pet.painted && pet.state === "sleep") ctx.filter = "brightness(0.8) saturate(0.85)";
-  ctx.drawImage(img, -size / 2, -size, size, size);
+  ctx.drawImage(img, -size / 2, -size / 2, size, size);
   ctx.filter = "none";
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.resetTransform();
 }
 
-function drawHd(rows, { flip, offsetY }) {
+function drawHd(rows, { flip, offsetY, pose }) {
   const n = rows.length;
   const scale = SIZES[look.size];
   const cell = (BASE / n) * scale;
   const pad = Math.ceil(scale) * 2;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (look.pet.floats) offsetY += Math.round(Math.sin(performance.now() / 400)) - 1; // swimmers bob in the air
+  const left = pad + Math.round((pad - 1) * rub(pose));
+  if (look.pet.floats) offsetY -= hdLift(performance.now());
   for (let y = 0; y < n; y++) {
     const row = rows[y];
     for (let x = 0; x < n; x++) {
       const c = HD_PALETTE[row[x]];
       if (!c) continue;
       ctx.fillStyle = c;
-      ctx.fillRect(pad + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell, cell, cell);
+      ctx.fillRect(left + (flip ? n - 1 - x : x) * cell, pad + (y + offsetY) * cell, cell, cell);
     }
   }
 }
+
+// Logical pixels from the window bottom. Reserve the highest bob for layout.
+function headHeight(peak = false) {
+  const { pet, cells } = look;
+  if (cells.vector) {
+    const lift = pet.floats ? (peak ? 0.11 : floatLift(performance.now())) : 0;
+    return 2 + artSize() * (1 - pet.top + lift);
+  }
+  const scale = SIZES[look.size];
+  const line = Math.round(scale);
+  const lift = cells.hd && pet.floats ? (peak ? 2 : hdLift(performance.now())) / cells.n : 0;
+  return BASE * scale * (1 - pet.top + lift) + (cells.hd ? line : 2 * line);
+}
+
+const BUBBLE_GAP = 8 + 8; // tail and gap
 
 function floatText(text, cls = "") {
   const el = document.createElement("div");
   el.className = `float ${cls}`;
   el.textContent = text;
-  el.style.marginLeft = `${Math.round(Math.random() * 30 - 15)}px`;
+  el.style.bottom = `${headHeight() + 4}px`;
   fx.appendChild(el);
+  const spread = clamp((fx.clientWidth - el.offsetWidth * 1.2) / 2 - 2, 0, 15);
+  el.style.marginLeft = `${rand(-spread, spread)}px`;
+  const rise = Math.min(28, el.offsetTop - 0.2 * el.offsetHeight - 3);
+  el.style.setProperty("--rise", `${Math.max(0, rise)}px`);
   setTimeout(() => el.remove(), 2200);
 }
 
@@ -293,66 +435,144 @@ const tauri = window.__TAURI__;
 const appWindow = tauri ? tauri.window.getCurrentWindow() : null;
 const { PhysicalPosition } = tauri ? tauri.dpi : {};
 
-// ---------- world (screen) ----------
+// ---------- world (physical screen pixels) ----------
 const world = {
-  x: 0,
-  y: 0,
-  minX: 0,
-  maxX: 0,
-  groundY: 0,
-  scale: 1,
+  x: 0, y: 0, minX: 0, maxX: 0, groundY: 0, scale: 1,
+  anchorX: 0, height: 0, // stage centre and feet relative to the OS window
 };
 
-async function measureWorld(updatePosition = true) {
-  if (!appWindow) return;
-  const [pos, size, monitor, scale] = await Promise.all([
-    appWindow.outerPosition(),
-    appWindow.outerSize(),
-    tauri.window.currentMonitor(),
-    appWindow.scaleFactor(),
-  ]);
-  if (updatePosition) {
-    world.x = pos.x;
-    world.y = pos.y;
-  }
-  world.scale = scale;
-  if (monitor) {
-    // workArea excludes the taskbar, so the pet stands on top of it.
-    const area = monitor.workArea ?? { position: monitor.position, size: monitor.size };
-    world.minX = area.position.x;
-    world.maxX = area.position.x + area.size.width - size.width;
-    world.groundY = area.position.y + area.size.height - size.height;
-  }
+let layout = Promise.resolve();
+let resizing = 0;
+function queueLayout(work) {
+  resizing++;
+  layout = layout.then(() => moving).then(work).catch(console.error).finally(() => resizing--);
+  return layout;
 }
 
+// Keep animating during IPC. Only the newest unsent position matters.
+let moving = null;
+let pendingMove = null;
 let lastSentX = null;
 let lastSentY = null;
 function moveWindow() {
   if (!appWindow) return;
-  const x = Math.round(world.x);
-  const y = Math.round(world.y);
-  if (x === lastSentX && y === lastSentY) return;
-  lastSentX = x;
-  lastSentY = y;
-  appWindow.setPosition(new PhysicalPosition(x, y));
+  pendingMove = new PhysicalPosition(Math.round(world.x), Math.round(world.y));
+  moving ??= sendMoves().finally(() => { moving = null; });
+}
+
+async function sendMoves() {
+  while (pendingMove) {
+    const pos = pendingMove;
+    pendingMove = null;
+    if (pos.x === lastSentX && pos.y === lastSentY) continue;
+    try {
+      await appWindow.setPosition(pos);
+      lastSentX = pos.x;
+      lastSentY = pos.y;
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+}
+
+async function measureWorld() {
+  const [pos, size, monitor, scale] = await Promise.all([
+    appWindow.outerPosition(), appWindow.outerSize(),
+    tauri.window.currentMonitor(), appWindow.scaleFactor(),
+  ]);
+  const current = monitor ?? await tauri.window.primaryMonitor();
+  const area = current?.workArea ?? current ?? world.area;
+  return { pos, size, area, scale };
+}
+
+// Keep an ordinary pet-sized stage inside the expanded reminder window.
+async function fitWindow(measured) {
+  const screen = appWindow ? measured ?? await measureWorld() : null;
+  if (look.cells.vector && screen && world.scale !== screen.scale) sizeCanvas();
+  const baseW = look.canvasSize + 24;
+  const baseH = look.canvasSize + 44;
+  const expanded = !!reminder;
+  const width = expanded ? Math.max(baseW, bubble.offsetWidth + 16) : baseW;
+  const sway = look.pet.vector ? artSize() * (look.pet.floats ? 0.095 : 0.045) / 2 : 0;
+  const height = expanded ? Math.max(baseH, headHeight(true) + sway + BUBBLE_GAP + bubble.offsetHeight + 4) : baseH;
+  let anchor = window.innerWidth / 2;
+  const dpi = screen?.scale ?? 1;
+  const { base, ...target } = windowSize(baseW, baseH, width, height, dpi);
+  stage.style.width = `${base / dpi}px`;
+  stage.style.height = `${Math.round(baseH * dpi) / dpi}px`;
+  if (screen) {
+    const { pos, size, area, scale } = screen;
+    if (!area) return;
+    const floor = area.position.y + area.size.height;
+    // Native dragging can resize the window when crossing a DPI boundary.
+    const anchorX = world.expanded ? world.anchorX : size.width / 2;
+    const centre = world.height ? pos.x + anchorX : area.position.x + area.size.width * rand(0.25, 0.75);
+    const feet = world.height ? pos.y + size.height : floor;
+    const at = placeWindow(area, target, base, centre, feet, expanded);
+    if (!expanded && pet.mode !== "motion" && at.y < at.groundY) {
+      if (pet.mode === "life" && at.y < at.groundY - 2) setState("fall", Infinity, "motion");
+      else at.y = at.groundY;
+    }
+    anchor = at.anchorX / scale;
+    if (expanded) {
+      // At an edge, cap the stage's movement as the viewport grows or shrinks.
+      const shift = (at.anchorX - base / 2) / scale;
+      stage.style.left = `clamp(0px, calc(2 * (100% - ${Math.ceil(base / scale)}px)), ${shift}px)`;
+    }
+    if (size.width !== target.width || size.height !== target.height || pos.x !== at.x || pos.y !== at.y) {
+      await tauri.core.invoke("set_pet_bounds", { x: at.x, y: at.y, ...target });
+    }
+    Object.assign(world, at, { scale, area, expanded });
+    lastSentX = at.x;
+    lastSentY = at.y;
+  }
+  if (!screen) stage.style.left = `calc(50% - ${baseW / 2}px)`;
+  else if (!expanded && document.body.clientWidth <= Math.ceil(base / dpi)) stage.style.left = "";
+  if (expanded && reminder) {
+    const left = clamp(anchor - bubble.offsetWidth / 2, 6, (appWindow ? width : innerWidth) - bubble.offsetWidth - 6);
+    bubble.style.left = `${left}px`;
+    bubble.style.bottom = `${headHeight() + BUBBLE_GAP}px`;
+    bubble.style.setProperty("--tail", `${anchor - left - bubble.clientLeft}px`);
+  }
+}
+
+function checkMonitor() {
+  if (hidden || pet.mode === "motion") return;
+  queueLayout(async () => {
+    if (pet.mode === "motion") return;
+    const measured = await measureWorld();
+    if (pet.mode === "motion") return;
+    await fitWindow(measured);
+  });
 }
 
 // ---------- state machine ----------
+let sleepDir = 0;
 const pet = {
-  state: "idle",
-  until: 0, // when the current state ends
+  state: "idle", mode: "life", since: 0, until: 0,
   dir: 1, // 1 = right, -1 = left
-  vy: 0,
-  tick: 0,
-  idleSince: performance.now(),
+  vy: 0, tick: 0, idleSince: performance.now(),
 };
 
 const rand = (min, max) => min + Math.random() * (max - min);
 
-function setState(state, durationMs = 0) {
+function setState(state, durationMs = 0, mode = "life") {
+  if (!canStart(pet.mode, mode)) return false;
+  sleepDir = 0;
+  if (pet.mode === "reminder" && mode !== "reminder") dismissReminder();
+  if (state !== "look") following = false;
+  if (state !== "idle") sideways = false;
   pet.state = state;
-  pet.until = performance.now() + durationMs;
-  if (state === "idle") pet.idleSince = performance.now();
+  pet.mode = mode;
+  pet.since = performance.now();
+  pet.until = pet.since + durationMs;
+  return true;
+}
+
+function relax() {
+  pet.mode = "life";
+  if (pet.state !== "look" && pet.state !== "yawn") pet.idleSince = performance.now();
+  setState("idle", rand(1500, 3000));
 }
 
 function pickNext() {
@@ -373,16 +593,33 @@ function pickNext() {
 
 function step() {
   const now = performance.now();
+  if (resizing || hidden) return;
   pet.tick++;
+  if (pet.mode === "reminder" && Date.now() >= reminderEnd) {
+    dismissReminder();
+    return;
+  }
+  if (reminder && look.cells.hd && look.pet.floats) bubble.style.bottom = `${headHeight() + BUBBLE_GAP}px`;
+  if (pet.mode === "action" && now >= pet.until) {
+    if (pet.state === "startled") setState("happy", 900, "action");
+    else relax();
+  }
+  if (away && prefs.sleepy && pet.mode !== "action") setState("sleep", Infinity, "action");
+  updateHover(now);
 
   switch (pet.state) {
     case "idle": {
       const blinking = pet.tick % 90 < 4;
-      draw({ pose: blinking ? "blink" : "idle", flip: pet.dir < 0 });
+      const turned = sideways && now - cursor.moved < 2500;
+      draw({ pose: turned ? "side" : blinking ? "blink" : "idle", flip: pet.dir < 0 });
       if (now > pet.until) pickNext();
       break;
     }
     case "walk": {
+      if (now >= pet.until) {
+        relax();
+        break;
+      }
       const bob = Math.floor(pet.tick / 6) % 2; // a little bounce each step
       const framed = look.cells.hd || look.cells.vector;
       draw({ pose: framed ? `walk${bob}` : "idle", flip: pet.dir < 0, offsetY: framed ? 0 : -bob });
@@ -392,13 +629,15 @@ function step() {
         pet.dir *= -1; // bump into the edge, turn around
       }
       moveWindow();
-      if (now > pet.until) setState("idle", rand(1500, 4000));
       break;
     }
     case "sleep": {
-      draw({ pose: "sleep", color: COLORS.sleep });
+      if (look.cells.vector || look.pet.floats || sleepDir !== pet.dir) {
+        draw({ pose: "sleep", color: COLORS.sleep, flip: pet.dir < 0 });
+        sleepDir = pet.dir;
+      }
       if (pet.tick % 45 === 0) floatText("z", "zzz");
-      if (now > pet.until) setState("idle", rand(1500, 3000));
+      if (now > pet.until) relax();
       break;
     }
     case "happy": {
@@ -406,31 +645,37 @@ function step() {
       const t = 1 - (pet.until - now) / 900;
       const hop = -Math.round(Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 3);
       draw({ pose: "happy", flip: pet.dir < 0, offsetY: hop });
-      if (now > pet.until) setState("idle", rand(1000, 2500));
+      if (now > pet.until) relax();
       break;
     }
-    case "yawn": {
-      draw({ pose: "yawn", flip: pet.dir < 0 });
-      if (now > pet.until) setState("idle", rand(1500, 3000));
+    case "spin": {
+      const turn = !look.cells.vector && Math.floor((pet.until - now) / 100) % 2;
+      draw({ pose: "happy", flip: turn ? pet.dir > 0 : pet.dir < 0 });
       break;
     }
-    case "look": {
-      draw({ pose: "look", flip: pet.dir < 0 });
-      if (now > pet.until) setState("idle", rand(1000, 2500));
+    case "shy":
+    case "yawn":
+    case "look":
+    case "wave":
+    case "eat":
+    case "pat":
+    case "startled":
+      draw({ pose: pet.state, flip: pet.dir < 0 });
+      if (now > pet.until) relax();
       break;
-    }
     case "drag": {
       draw({ pose: "drag", flip: pet.dir < 0, offsetY: pet.tick % 10 < 5 ? -1 : 0 });
       break;
     }
     case "fall": {
       draw({ pose: "drag", flip: pet.dir < 0 });
+      if (press) break;
       pet.vy += GRAVITY * world.scale;
       world.y += pet.vy;
       if (world.y >= world.groundY) {
         world.y = world.groundY;
         pet.vy = 0;
-        setState("idle", rand(1000, 2000));
+        relax();
       }
       moveWindow();
       break;
@@ -438,85 +683,352 @@ function step() {
   }
 }
 
-// ---------- mouse: click vs drag ----------
+// ---------- reminders and time away ----------
+const due = {};
+let reminder = null;
+let reminderEnd = 0;
+let reminderAfter = 0;
+let hidden = false;
+let away = false;
+let previousIdle = 0;
+let nextPoll = 0;
+let polling = false;
+let lastInput = 0;
+const awayAsleep = () => pet.state === "sleep" && pet.until === Infinity;
+
+function restart(key) {
+  due[key] = nextDue(key, prefs, Date.now());
+}
+
+function dismissReminder() {
+  if (!reminder) return;
+  reminder = null;
+  bubble.hidden = true;
+  bubble.classList.remove("show");
+  relax();
+  queueLayout(() => fitWindow());
+  reminderAfter = Date.now() + 3000;
+  if (Math.min(due.drink, due.rest) <= reminderAfter) nextPoll = reminderAfter;
+}
+bubble.addEventListener("click", dismissReminder);
+
+function showReminder(key) {
+  if (!setState("wave", Infinity, "reminder")) return;
+  reminder = key;
+  restart(key);
+  bubble.textContent = REMINDERS[key];
+  bubble.style.visibility = "hidden";
+  bubble.hidden = false;
+  queueLayout(async () => {
+    try {
+      await fitWindow();
+    } catch (error) {
+      if (reminder === key) {
+        due[key] = Date.now();
+        dismissReminder();
+      }
+      throw error;
+    }
+    if (reminder !== key) return;
+    bubble.style.visibility = "";
+    bubble.classList.add("show");
+    reminderEnd = Date.now() + 8000;
+  });
+}
+
+function setHidden(value) {
+  if (hidden === value) return;
+  hidden = value;
+  cancelPress();
+  dismissReminder();
+  if (hidden) {
+    pendingMove = null;
+    if (pet.state === "walk" || pet.state === "fall") {
+      pet.vy = 0;
+      relax();
+    }
+  } else {
+    queueLayout(() => fitWindow());
+    for (const key in REMINDERS) restart(key);
+    nextPoll = 0;
+  }
+}
+
+function resumeInput(animate) {
+  lastInput++;
+  previousIdle = 0;
+  if (!away) return;
+  away = false;
+  restart("rest");
+  due.drink = Math.max(due.drink, Date.now() + 3000);
+  if (awayAsleep()) {
+    if (animate) {
+      setState("startled", 1200, "action");
+      floatText("!", "wake");
+    } else relax();
+  }
+}
+
+// Sample before showing anything, including after a suspended computer wakes.
+async function checkActivity() {
+  if (polling || hidden || document.hidden || Date.now() < nextPoll) return;
+  polling = true;
+  const input = lastInput;
+  try {
+    const seconds = tauri ? await tauri.core.invoke("idle_seconds") : 0;
+    if (input !== lastInput || hidden || document.hidden) return;
+    if (isAway(seconds, previousIdle, away)) {
+      away = true;
+      dismissReminder();
+    } else if (away) resumeInput(true);
+    previousIdle = seconds;
+    if (away || reminder || press || Date.now() < reminderAfter || !canStart(pet.mode, "reminder")) return;
+    const key = Object.keys(REMINDERS).find((key) => due[key] <= Date.now());
+    if (key) showReminder(key);
+  } catch (error) {
+    console.warn(error);
+  } finally {
+    polling = false;
+    nextPoll = Date.now() + (away ? 1000 : 5000);
+    if (!away && reminderAfter > Date.now() && Math.min(due.drink, due.rest) <= reminderAfter) {
+      nextPoll = Math.min(nextPoll, reminderAfter);
+    }
+  }
+}
+
+// ---------- cursor and hover ----------
 let press = null;
+let pointerVersion = 0;
+let inside = false;
+let hoverAt = Infinity;
+let leaveAt = Infinity;
+let hoverMoved = 0;
+let cursorBusy = false;
+let cursor = null;
+let following = false;
+let sideways = false;
+let visibilityAt = 0;
+
+function enterPet(e) {
+  pointerVersion++;
+  inside = true;
+  leaveAt = Infinity;
+  hoverMoved = performance.now();
+  hoverAt = e.buttons ? Infinity : hoverMoved + 800;
+}
+
+function leavePet() {
+  pointerVersion++;
+  if (!inside) return;
+  inside = false;
+  hoverAt = Infinity;
+  leaveAt = performance.now() + 500;
+}
+
+function cancelPress() {
+  press = null;
+  leavePet();
+}
+
+function updateHover(now) {
+  if (inside && now - hoverMoved >= 6000) {
+    hoverAt = Infinity; // stay disarmed until a fresh entry
+    if (pet.state === "shy") relax();
+    return;
+  }
+  if (pet.state === "shy") {
+    if (now >= leaveAt) relax();
+  } else if (now >= hoverAt && !press && pet.state !== "sleep" && canStart(pet.mode, "hover")) {
+    setState("shy", Infinity, "hover");
+  }
+}
+
+canvas.addEventListener("mouseenter", enterPet);
+canvas.addEventListener("mouseleave", cancelPress);
+window.addEventListener("blur", cancelPress);
+
+async function pollCursor() {
+  if (cursorBusy || document.hidden) return;
+  cursorBusy = true;
+  try {
+    if (performance.now() >= visibilityAt) {
+      visibilityAt = performance.now() + 1000;
+      const visible = await appWindow.isVisible();
+      setHidden(document.hidden || !visible);
+    }
+    if (hidden || resizing || press || pet.mode === "motion") return;
+    const version = pointerVersion;
+    const point = await tauri.window.cursorPosition();
+    if (version !== pointerVersion || hidden || resizing || pet.mode === "motion") return;
+    const x = (point.x - Math.round(world.x)) / world.scale;
+    const y = (point.y - Math.round(world.y)) / world.scale;
+    const rect = canvas.getBoundingClientRect();
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) leavePet();
+
+    const now = performance.now();
+    if (!cursor || point.x !== cursor.x || point.y !== cursor.y) {
+      cursor = { x: point.x, y: point.y, moved: now };
+      if (inside) hoverMoved = now;
+    }
+    const dx = x - world.anchorX / world.scale;
+    const dy = y - (rect.bottom - (look.pet.vector ? artSize() : BASE * SIZES[look.size]) / 2);
+    if (pet.state !== "idle" && pet.state !== "look") return;
+    const near = now - cursor.moved < 2500 && Math.hypot(dx, dy) <= 300;
+    if (near && Math.abs(dx) > 10) pet.dir = Math.sign(dx);
+    if (near && dy < -30) {
+      following = true;
+      setState("look", 2600);
+    } else if (following && pet.state === "look") {
+      setState("idle", rand(800, 1800));
+    }
+    sideways = pet.state === "idle" && !!look.pet.poses?.side && near && Math.abs(dx) > (sideways ? 30 : 42);
+  } catch {
+    // The window or cursor may be unavailable briefly.
+  } finally {
+    cursorBusy = false;
+  }
+}
+
+// ---------- click vs drag ----------
+let spinNext = true;
+let lastMoved = 0;
+let endingDrag = false;
 
 canvas.addEventListener("mousedown", (e) => {
-  if (e.button !== 0) return;
+  pointerVersion++;
+  hoverAt = Infinity; // wait for a fresh entry after a click
+  resumeInput(false);
+  if (e.button !== 0 || pet.state === "drag" || endingDrag) return;
   press = { x: e.screenX, y: e.screenY };
 });
 
 canvas.addEventListener("mousemove", async (e) => {
-  if (pet.state === "drag" && e.buttons === 0) {
-    endDrag();
+  if (!inside) enterPet(e);
+  if (e.movementX || e.movementY) hoverMoved = performance.now();
+  if (e.buttons === 0) {
+    press = null;
+    if (pet.state === "drag") endDrag();
     return;
   }
+  hoverAt = Infinity;
   if (!press || !(e.buttons & 1)) return;
-  const dist = Math.hypot(e.screenX - press.x, e.screenY - press.y);
-  if (dist < DRAG_THRESHOLD) return;
+  if (Math.hypot(e.screenX - press.x, e.screenY - press.y) < DRAG_THRESHOLD) return;
   press = null;
-  setState("drag");
-  if (appWindow) await appWindow.startDragging();
-});
-
-window.addEventListener("mouseup", () => {
-  if (press) {
-    // pressed and released without moving: that's a click (a pat on the head)
-    press = null;
-    setState("happy", 900);
-    floatText("♥");
-  } else if (pet.state === "drag") {
-    endDrag();
+  setState("drag", Infinity, "motion");
+  pet.vy = 0;
+  pendingMove = null;
+  lastMoved = performance.now();
+  await Promise.all([moving, layout]); // finish window updates before native dragging
+  if (appWindow && pet.state === "drag" && !endingDrag) {
+    try {
+      await appWindow.startDragging();
+    } catch {
+      endDrag();
+    }
   }
 });
 
-async function endDrag() {
-  if (pet.state !== "drag") return;
-  await measureWorld();
-  lastSentX = lastSentY = null;
-  pet.vy = 0;
-  setState(world.y < world.groundY - 2 ? "fall" : "idle", rand(1000, 2000));
+window.addEventListener("mouseup", (e) => {
+  if (e.button !== 0) return;
+  pointerVersion++;
+  if (press) {
+    press = null;
+    if (setState("happy", 900, "action")) floatText("♥");
+  } else if (pet.state === "drag") endDrag();
+});
+
+canvas.addEventListener("dblclick", (e) => {
+  if (e.button !== 0 || !setState(spinNext ? "spin" : "wave", spinNext ? 800 : 1200, "action")) return;
+  spinNext = !spinNext;
+});
+
+function endDrag() {
+  if (pet.state !== "drag" || endingDrag) return;
+  endingDrag = true;
+  queueLayout(async () => {
+    if (appWindow) await fitWindow();
+    pet.vy = 0;
+    if (world.y < world.groundY - 2) setState("fall", Infinity, "motion");
+    else relax();
+  }).finally(() => { endingDrag = false; });
 }
 
-// The OS takes over the mouse while dragging, so the webview may never see mouseup.
-// Safety net: if the window hasn't moved for a while, treat the drag as finished.
-let lastMoved = performance.now();
-if (appWindow) {
-  appWindow.onMoved(() => {
-    lastMoved = performance.now();
-  });
+// Native dragging can swallow mouseup. A stationary drag may still be held.
+let checkingDrag = false;
+async function checkDrag() {
+  if (pet.state !== "drag" || endingDrag || checkingDrag) return;
+  const started = pet.since;
+  checkingDrag = true;
+  let held;
+  try {
+    held = await tauri?.core.invoke("primary_button_down");
+  } catch {
+    // Use the movement timeout when button state is unavailable.
+  } finally {
+    checkingDrag = false;
+  }
+  if (started !== pet.since || pet.state !== "drag") return;
+  if (held === false || (held == null && performance.now() - lastMoved > 1500)) endDrag();
 }
-setInterval(() => {
-  if (pet.state === "drag" && performance.now() - lastMoved > 1500) endDrag();
-}, 250);
+setInterval(checkDrag, 250);
+
+// ---------- native menu ----------
+let menu;
+function menuAction(action) {
+  if (!canStart(pet.mode, "action")) return;
+  resumeInput(false);
+  dismissReminder();
+  if (action === "settings") return tauri.core.invoke("show_settings");
+  if (action === "hide") {
+    return tauri.core.invoke("set_pet_visible", { visible: false }).then(() => setHidden(true));
+  }
+  if (action === "sleep") return setState("sleep", 20000, "action");
+  setState(action, action === "eat" ? 2500 : 2000, "action");
+  floatText("♥");
+}
+
+window.addEventListener("contextmenu", async (e) => {
+  e.preventDefault();
+  if (e.target !== canvas || !tauri || pet.mode === "motion") return;
+  const item = (key, text) => ({ id: "pet-" + key, text, action: () => menuAction(key) });
+  try {
+    menu ??= tauri.menu.Menu.new({
+      items: [
+        item("eat", "喂食"), item("pat", "摸摸头"), item("sleep", "去睡觉"),
+        { item: "Separator" }, item("settings", "设置…"), item("hide", "隐藏"),
+      ],
+    });
+    await (await menu).popup();
+  } catch (error) {
+    menu = null;
+    console.warn(error);
+  }
+});
 
 // ---------- start ----------
 async function start() {
-  applyLook();
+  await loadPet(look.pet);
+  await queueLayout(() => fitWindow());
   if (tauri) {
-    // the tray menu tells us which pet / size to show
     tauri.event.listen("pixkin://pet", (e) => setPet(e.payload));
     tauri.event.listen("pixkin://size", (e) => setSize(e.payload));
     tauri.event.listen("pixkin://pref", (e) => setPref(e.payload.key, e.payload.value));
-  }
-  await measureWorld();
-  if (appWindow) {
-    // start somewhere along the bottom of the screen
-    world.x = world.minX + (world.maxX - world.minX) * rand(0.2, 0.8);
-    world.y = world.groundY;
-    moveWindow();
+    appWindow.onMoved(() => { lastMoved = performance.now(); });
     if (!prefs.onTop) appWindow.setAlwaysOnTop(false);
     await appWindow.show();
-    window.addEventListener("resize", () => measureWorld(false));
-    // monitor layout can change (unplugging a screen, moving the taskbar…)
-    setInterval(async () => {
-      if (pet.state === "drag" || pet.state === "fall") return;
-      await measureWorld(false);
-      if (Math.abs(world.y - world.groundY) > 2) setState("fall");
-    }, 5000);
+    window.addEventListener("resize", checkMonitor);
+    document.addEventListener("visibilitychange", () => {
+      visibilityAt = 0;
+      if (document.hidden) setHidden(true);
+      else pollCursor();
+    });
+    setInterval(checkMonitor, 5000);
+    setInterval(pollCursor, 150);
   }
+  for (const key in REMINDERS) restart(key);
   setState("idle", 1500);
-  look.started = true;
+  checkActivity();
+  setInterval(checkActivity, 250);
   setInterval(step, TICK_MS);
 }
 

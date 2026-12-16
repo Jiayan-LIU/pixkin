@@ -24,6 +24,100 @@ fn open_settings(app: &AppHandle) {
 }
 
 #[tauri::command]
+fn show_settings(app: AppHandle) {
+    open_settings(&app);
+}
+
+#[tauri::command]
+fn set_pet_bounds(
+    window: tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), String> {
+    if window.label() != "main" || width <= 0 || height <= 0 {
+        return Err("Invalid pet window bounds".into());
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        };
+
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        // Move and resize the same undecorated window in one physical-pixel update.
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd.0,
+                std::ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        window
+            .set_size(tauri::PhysicalSize::new(width as u32, height as u32))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn primary_button_down() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
+        };
+
+        // GetAsyncKeyState reports physical buttons. Only the high bit means held.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+        let button = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+        Some(unsafe { GetAsyncKeyState(i32::from(button)) < 0 })
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
+fn idle_seconds() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            System::SystemInformation::GetTickCount,
+            UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        };
+
+        let mut input = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // Both timestamps are 32-bit milliseconds and wrap together.
+        unsafe {
+            if GetLastInputInfo(&mut input) != 0 {
+                return u64::from(GetTickCount().wrapping_sub(input.dwTime)) / 1000;
+            }
+        }
+    }
+    0
+}
+
+#[tauri::command]
 fn get_autostart(app: AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
 }
@@ -60,6 +154,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![
+            show_settings,
+            set_pet_bounds,
+            primary_button_down,
+            idle_seconds,
             get_autostart,
             set_autostart,
             pet_visible,
