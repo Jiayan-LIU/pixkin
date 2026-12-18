@@ -55,6 +55,7 @@ const prefs = {
   sleepy: localStorage.getItem("pixkin.sleepy") !== "0", // dozes off after a while
   onTop: localStorage.getItem("pixkin.onTop") !== "0", // stays above other windows
   perch: localStorage.getItem("pixkin.perch") !== "0", // climbs onto other windows and sits there
+  typing: localStorage.getItem("pixkin.typing") !== "0", // taps along when you type or click
 };
 function setPref(key, value) {
   if (typeof key !== "string" || !Object.hasOwn(prefs, key)) return;
@@ -72,6 +73,10 @@ function setPref(key, value) {
   if (key === "onTop" && appWindow) appWindow.setAlwaysOnTop(value);
   if (key === "wander" && !value && pet.state === "walk") relax();
   if (key === "sleepy" && !value && pet.state === "sleep") relax();
+  if (key === "typing") {
+    listenToInput();
+    if (!value && pet.state === "drum") relax();
+  }
   if (key === "perch" && !value) {
     perch.windows = [];
     if (perch.on) dropOff([]);
@@ -425,6 +430,14 @@ function drawVector(pose, flip, offsetY) {
       rot = Math.sin(t / 40) * 0.05;
       sx = 1 - 0.02 * Math.abs(Math.sin(t / 80));
       break;
+    case "drum": { // a quick squash and lean on every key or click, alternating sides
+      const hit = tapHit(t);
+      sy = 1 - 0.08 * hit;
+      sx = 1 + 0.05 * hit;
+      rot = 0.06 * hit * tap.side;
+      if (perch.on && img === poseImage("idle")) sy -= 0.08;
+      break;
+    }
   }
   if (look.pet.floats) {
     dy -= floatLift(t) * size;
@@ -793,6 +806,7 @@ let nextFrame = 0;
 // Moving the OS window is the costliest part of walking: only a fast walk needs 60 fps.
 function frameRate() {
   if (pet.state === "walk") return prefs.speed === "fast" ? 60 : 30;
+  if (pet.state === "drum") return 30;
   if (pet.state === "sleep") return 12;
   return FAST.has(pet.state) ? 60 : 24;
 }
@@ -921,6 +935,13 @@ function step(now, ticks) {
       draw({ pose: "worried", flip: pet.dir < 0, offsetY: phase % 4 < 2 ? -1 : 0 });
       if (now > pet.until) relax();
       break;
+    case "drum": {
+      // pixel pets hop a cell on each tap; painted ones squash in drawVector
+      const hop = !look.cells.vector && tapHit(now) > 0.4 ? -1 : 0;
+      draw({ pose: perch.on ? "sit" : "idle", flip: pet.dir < 0, offsetY: hop });
+      if (now > pet.until) relax();
+      break;
+    }
     case "drag": {
       draw({ pose: "drag", flip: pet.dir < 0, offsetY: phase % 10 < 5 ? -1 : 0 });
       if (endingDrag) refreshWindows(finishDrag);
@@ -1287,6 +1308,61 @@ async function checkDrag() {
 }
 setInterval(checkDrag, 250);
 
+// ---------- typing and clicking along (like Bongo Cat) ----------
+// The native side (src-tauri/src/input.rs) only says how many keys / clicks happened,
+// never which key or where. Taps are a light "life" reaction: anything else wins.
+const TAP_MS = 160; // one tap's squash
+const DRUM_HOLD_MS = 700; // keep tapping pose this long after the last key
+const NOTE_EVERY = 40; // a ♪ every so many keys in one burst of typing
+const WAKE_AFTER = 8; // keys or clicks it takes to wake a napping pet
+const tap = { at: -Infinity, side: 1, streak: 0, last: 0, wake: 0 };
+const tapHit = (now) => Math.max(0, 1 - (now - tap.at) / TAP_MS);
+
+function onInput({ keys = 0, clicks = 0 } = {}) {
+  keys = clamp(Math.floor(Number(keys)) || 0, 0, 50);
+  clicks = clamp(Math.floor(Number(clicks)) || 0, 0, 50);
+  if (inside || press) clicks = 0; // clicks on the pet itself have their own reactions
+  if (!prefs.typing || hidden || document.hidden || away || !(keys + clicks)) return;
+  const now = performance.now();
+  if (pet.state === "sleep") {
+    // a nap it chose itself ends after a little typing; "go to sleep" from the menu doesn't
+    if (pet.mode !== "life") return;
+    tap.wake += keys + clicks;
+    if (tap.wake < WAKE_AFTER) return;
+    tap.wake = 0;
+    if (setState("startled", 1200, "action")) floatText("!", "wake");
+    return;
+  }
+  tap.wake = 0;
+  if (pet.mode !== "life") return;
+  if (clicks && cursor) {
+    const dx = cursor.x - (world.x + world.anchorX);
+    if (Math.abs(dx) > 10) pet.dir = Math.sign(dx); // glance toward the click
+  }
+  if (pet.state !== "drum" && !setState("drum", DRUM_HOLD_MS)) return;
+  pet.until = now + DRUM_HOLD_MS;
+  pet.idleSince = now; // someone is clearly here: no dozing off
+  tap.at = now;
+  tap.side = -tap.side;
+  if (keys) {
+    const before = now - tap.last < 1500 ? tap.streak : 0;
+    tap.streak = before + keys;
+    tap.last = now;
+    if (Math.floor(tap.streak / NOTE_EVERY) > Math.floor(before / NOTE_EVERY)) floatText("♪");
+  }
+  wakeFrame();
+}
+
+let inputOn = null;
+function listenToInput() {
+  if (!tauri || inputOn === prefs.typing) return;
+  inputOn = prefs.typing;
+  tauri.core.invoke("set_input_reactions", { enabled: prefs.typing }).catch((error) => {
+    inputOn = null;
+    console.warn(error);
+  });
+}
+
 // ---------- native menu ----------
 let menu;
 function menuAction(action) {
@@ -1354,6 +1430,8 @@ async function start() {
     tauri.event.listen("pixkin://pref", (e) => setPref(e.payload.key, e.payload.value));
     tauri.event.listen("pixkin://recall", recall);
     tauri.event.listen("pixkin://remind", (e) => showReminder(e.payload, true));
+    tauri.event.listen("pixkin://input", (e) => onInput(e.payload));
+    listenToInput();
     appWindow.onMoved(() => { lastMoved = performance.now(); });
     if (!prefs.onTop) appWindow.setAlwaysOnTop(false);
     await tauri.core.invoke("set_pet_visible", { visible: true });

@@ -14,7 +14,7 @@ const REPORT_POLL_MS = 200; // so at most 5 reports per second
 // Pet state (pet.js) -> action name used by analogg.
 const ACTIONS = {
   idle: "idle", blink: "idle", look: "idle", yawn: "idle",
-  side: "idle", sit: "idle", shy: "idle", walk: "walk", sleep: "sleep",
+  side: "idle", sit: "idle", shy: "idle", drum: "idle", walk: "walk", sleep: "sleep",
   happy: "happy", eat: "happy", pat: "happy", spin: "happy",
   drag: "hop", fall: "hop", startled: "hop", wave: "call", worried: "error",
 };
