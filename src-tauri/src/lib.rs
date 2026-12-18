@@ -1,4 +1,5 @@
 mod bridge;
+mod input;
 
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -312,7 +313,8 @@ pub fn run() {
             open_repo,
             quit,
             ledges::window_tops,
-            report_pet_state
+            report_pet_state,
+            input::set_input_reactions
         ])
         .setup(|app| {
             let settings = MenuItem::with_id(app, "settings", "设置…  Settings", true, None::<&str>)?;

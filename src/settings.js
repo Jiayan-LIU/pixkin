@@ -30,9 +30,9 @@ const SIZE_PX = {
 };
 const sizePx = (pet, size) => (SIZE_PX[pet.kind] ?? SIZE_PX.pixel)[size];
 
-const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true, perch: true,
+const DEFAULTS = { pet: "art-penguin", size: "medium", speed: "normal", wander: true, sleepy: true, onTop: true, perch: true, typing: true,
   drink: true, drinkEvery: "45", rest: true, restEvery: "20" };
-const BOOL_PREFS = new Set(["wander", "sleepy", "onTop", "perch", "drink", "rest"]);
+const BOOL_PREFS = new Set(["wander", "sleepy", "onTop", "perch", "typing", "drink", "rest"]);
 
 function get(key) {
   const raw = localStorage.getItem(`pixkin.${key}`);
